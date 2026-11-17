@@ -72,6 +72,16 @@ function Deploy-Apim($Cfg) {
     $policyPath = "$(Get-ApimPath $Cfg)/apis/$($a.ApiId)/policies/policy?api-version=$ApimApiVersion"
     Invoke-Arm PUT $policyPath @{ properties = @{ format = 'rawxml'; value = (Get-ApimPolicy $Cfg) } } | Out-Null
     Write-Note 'Policy applied from apim/eds-data-api.policy.xml'
+
+    # file-download is opened by the browser without a token: its own policy replaces the
+    # API policy (no <base />). Same named-value swaps as the API policy.
+    $dl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'apim\eds-data-api.download.policy.xml'))
+    if ($a.UrlNamedValue -ne 'func-eds-url') { $dl = $dl.Replace('{{func-eds-url}}', "{{$($a.UrlNamedValue)}}") }
+    if ($a.KeyNamedValue -ne 'func-eds-key') { $dl = $dl.Replace('{{func-eds-key}}', "{{$($a.KeyNamedValue)}}") }
+    if ($a.RateLimitPrefix) { $dl = $dl.Replace('counter-key="@(', "counter-key=`"@(`"$($a.RateLimitPrefix)`" + ") }
+    Invoke-Arm PUT "$(Get-ApimPath $Cfg)/apis/$($a.ApiId)/operations/file-download/policies/policy?api-version=$ApimApiVersion" `
+        @{ properties = @{ format = 'rawxml'; value = $dl } } | Out-Null
+    Write-Note 'Operation policy applied from apim/eds-data-api.download.policy.xml'
     $gateway = Get-AzValue apim show -g $Cfg.ResourceGroup -n $a.Name --query gatewayUrl -o tsv
     Write-Note "Callers use $gateway/$($a.Path)"
 }

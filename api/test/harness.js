@@ -17,6 +17,7 @@ const path = require('node:path');
 const handlers = {};
 const calls = [];
 const stored = [];
+const downloads = new Map();
 const data = { history: [], employees: [] };
 
 const inRange = (v, from, to) => {
@@ -40,6 +41,8 @@ async function exec(proc, params) {
   } else if (proc === 'dbo.sp_employee_list') {
     rows = data.employees.filter((r) => p.department_name === null || r.department_name === p.department_name)
       .sort((a, b) => String(a.full_name ?? '').localeCompare(String(b.full_name ?? '')) || a.employee_id.localeCompare(b.employee_id));
+  } else if (proc === 'dbo.sp_history_image_get') {
+    return data.history.filter((r) => r.history_id === p.history_id).map((r) => ({ image_url: r.image_url }));
   } else if (proc === 'dbo.sp_history_insert_v2') {
     return [{ history_id: 101 }];
   } else if (proc === 'dbo.sp_set_delivered') {
@@ -77,6 +80,31 @@ const fakes = {
   [src('blobImages.js')]: {
     enabled: () => true,
     imageLinks: async () => ({}),
+    // Blob images are https://blob/<path>; "broken" in the path makes the read fail.
+    pathFromImageUrl: (u) => (typeof u === 'string' && u.startsWith('https://blob/') ? u.slice(13) : null),
+    inlineImageFields: async (u) => {
+      if (!(typeof u === 'string' && u.startsWith('https://blob/'))) return { preview_url: null, image_blob_url: null };
+      if (u.includes('broken')) throw new Error('blob unavailable');
+      return { image_url: null, preview_url: `data:image/jpeg;base64,PREVIEW:${u.slice(13)}`, image_blob_url: null };
+    },
+    fullImage: async (u) => {
+      if (!(typeof u === 'string' && u.startsWith('https://blob/'))) return null;
+      if (u.includes('missing')) return null;
+      return { data_uri: `data:image/png;base64,FULL:${u.slice(13)}`, content_type: 'image/png', bytes: 1234, original: true };
+    },
+    // One-time downloads: token -> { fileName, text, created }
+    storeDownload: async (fileName, text) => {
+      const token = `T${String(downloads.size + 1).padStart(42, '0')}`;
+      downloads.set(token, { fileName, text, created: Date.now() });
+      return { token, expiresOn: '2026-11-17T00:05:00Z' };
+    },
+    takeDownload: async (token) => {
+      const d = downloads.get(token);
+      if (!d) return null;
+      downloads.delete(token);
+      if (Date.now() - d.created > 5 * 60 * 1000) return null;
+      return { buffer: Buffer.from(d.text, 'utf8'), fileName: d.fileName, contentType: 'text/csv; charset=utf-8' };
+    },
     storeExport: async (fileName, text) => {
       if (data.failExport) throw new Error('blob unavailable');
       stored.push({ fileName, text });
@@ -108,12 +136,18 @@ async function call(name, query) {
 }
 
 /** Calls a POST/PATCH/DELETE handler with a JSON body and optional route params. */
-async function post(name, body, params = {}) {
+async function post(name, body, params = {}, query = {}) {
   calls.length = 0;
-  return handlers[name]({ json: async () => body, query: new URLSearchParams(), params }, context);
+  return handlers[name]({ json: async () => body, query: new URLSearchParams(query), params }, context);
+}
+
+/** Calls a GET handler with route params (e.g. { id: '5' }). */
+async function get(name, params = {}, query = {}) {
+  calls.length = 0;
+  return handlers[name]({ query: new URLSearchParams(query), params }, context);
 }
 
 /** CSV text -> data lines (no BOM, no header, no trailing blank). */
 const csvLines = (text) => text.replace(/^﻿/, '').trim().split('\r\n').slice(1);
 
-module.exports = { handlers, calls, stored, data, call, post, csvLines };
+module.exports = { handlers, calls, stored, downloads, data, call, post, get, csvLines };

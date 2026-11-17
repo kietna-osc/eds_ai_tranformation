@@ -134,6 +134,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "image_mode",
+            "in": "query",
+            "description": "inline: preview_url is the 320 px preview as a data URI and image_url is null for images in Blob Storage (the full image comes from GET /history/{id}/image). Omitted: preview_url / image_blob_url are short-lived SAS links.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "inline"
+              ]
+            }
           }
         ],
         "responses": {
@@ -379,6 +390,45 @@
           },
           "404": {
             "description": "history_id not found."
+          }
+        }
+      }
+    },
+    "/history/{id}/image": {
+      "get": {
+        "summary": "History image (bytes)",
+        "description": "Full image of one package as a data URI, so the browser never gets a storage URL. The original bytes when they are JPEG/PNG/WebP/GIF of at most FULL_IMAGE_MAX_BYTES (default 9 MB); otherwise a JPEG re-encoded to fit.",
+        "operationId": "history-image",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "history_id from GET /history.",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "image": "data:image/png;base64,iVBORw0KGgo...",
+                  "content_type": "image/png",
+                  "bytes": 812345,
+                  "original": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "id is not a positive integer."
+          },
+          "404": {
+            "description": "No such package, or its image is not in Blob Storage."
           }
         }
       }
@@ -648,6 +698,17 @@
             "description": "Power Fx TimeZoneOffset() (minutes, UTC minus local). Default -540 (Japan).",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "file_mode",
+            "in": "query",
+            "description": "download: file.url is a one-time link on this API (GET /download/{token}) instead of a SAS link to Blob Storage.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "download"
+              ]
             }
           }
         ],
@@ -1107,6 +1168,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "file_mode",
+            "in": "query",
+            "description": "download: file.url is a one-time link on this API (GET /download/{token}) instead of a SAS link to Blob Storage.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "download"
+              ]
+            }
           }
         ],
         "responses": {
@@ -1151,6 +1223,38 @@
           },
           "503": {
             "description": "Blob Storage not configured"
+          }
+        }
+      }
+    },
+    "/download/{token}": {
+      "get": {
+        "summary": "One-time file download",
+        "description": "CSV from historyExport / employeeExport / the employeeImport error file called with file_mode=download. Opened directly by the browser, so no Entra token is required (operation policy apim/eds-data-api.download.policy.xml); the token is the credential. The file is deleted when taken; a used, unknown or expired token gets 404.",
+        "operationId": "file-download",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "43-character one-time token from file.url.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file (Content-Disposition: attachment).",
+            "content": {
+              "text/csv": {}
+            }
+          },
+          "404": {
+            "description": "Link invalid, used or expired."
+          },
+          "429": {
+            "description": "Too many requests from this IP."
           }
         }
       }
