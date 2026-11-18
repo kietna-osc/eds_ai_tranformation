@@ -102,20 +102,6 @@ const pageBody = (page, pageSize, totalCount, value) => ({
 const paginate = (rows, page, pageSize) =>
   rows.slice((page - 1) * pageSize, page * pageSize);
 
-/** Promise.all over items with at most `limit` calls of fn running at once; keeps order. */
-async function mapLimit(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i], i);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /** Wraps a handler so an unexpected failure never leaks SQL detail to the client. */
 const handler = (name, fn) => async (request, context) => {
   try {
@@ -199,91 +185,27 @@ app.http('historyList', {
       totalCount = Number(rows[0]?.total_count ?? 0);
     }
 
-    // image_mode=inline: preview_url is the preview's bytes (data URI) and the storage
-    // URL is hidden; the full image comes from GET /api/history/{id}/image.
-    // Otherwise preview_url / image_blob_url are read-only links valid for
-    // BLOB_SAS_MINUTES. Both are null when image_url is not a blob URL.
-    const inline = String(q.get('image_mode') ?? '').toLowerCase() === 'inline';
-    const value = await mapLimit(rows, 8, async (row) => {
-      if (!inline) return { ...toHistory(row), ...(await blobImages.imageLinks(row.image_url)) };
-      try {
-        return { ...toHistory(row), ...(await blobImages.inlineImageFields(row.image_url)) };
-      } catch (e) {
-        // one unreadable preview must not fail the page
-        context.warn(`historyList: preview of ${row.history_id} failed: ${e.message}`);
-        const blob = blobImages.pathFromImageUrl(row.image_url);
-        return { ...toHistory(row), ...(blob ? { image_url: null } : {}), preview_url: null, image_blob_url: null };
-      }
-    });
-
     return json(200, {
       page,
       pageSize,
       totalCount,
       totalPages: Math.ceil(totalCount / pageSize),
       count: rows.length,
-      value,
+      // preview_url / image_blob_url: read-only links valid for BLOB_SAS_MINUTES,
+      // null when image_url is not a blob URL.
+      value: await Promise.all(rows.map(async (row) => ({
+        ...toHistory(row),
+        ...(await blobImages.imageLinks(row.image_url)),
+      }))),
     });
   }),
 });
 
 const EXPORT_MAX_ROWS = 100000;
 
-/* CSV downloads (historyExport, employeeExport, the employeeImport error file).
-   file_mode=download (the -img app): url is a one-time link on the API itself,
-   DOWNLOAD_BASE_URL/download/<token> (GET /api/download/{token}), valid for
-   DOWNLOAD_LINK_MINUTES, so the browser never gets a storage URL or SAS.
-   Otherwise url is a short-lived SAS link to Blob Storage (BLOB_EXPORT_SAS_MINUTES). */
-const downloadLinks = (request) => String(request.query?.get('file_mode') ?? '').toLowerCase() === 'download';
-const downloadBaseUrl = () => String(process.env.DOWNLOAD_BASE_URL || '').replace(/\/+$/, '');
-
-/** file object of a CSV download: { fileName, contentType, url, expiresOn }. */
-async function csvFile(request, fileName, text) {
-  if (downloadLinks(request)) {
-    if (!downloadBaseUrl()) throw new Error('file_mode=download needs the DOWNLOAD_BASE_URL app setting');
-    const { token, expiresOn } = await blobImages.storeDownload(fileName, text);
-    return { fileName, contentType: 'text/csv', url: `${downloadBaseUrl()}/download/${token}`, expiresOn };
-  }
-  const { url, expiresOn } = await blobImages.storeExport(fileName, text);
-  return { fileName, contentType: 'text/csv', url, expiresOn };
-}
-
-/* ------------------------------------------------ GET /api/download/{token}
-   One-time CSV download (see csvFile). The browser opens this link directly, so APIM
-   does not require a token for this operation: the 43-character random token is the
-   credential. The file is deleted when it is taken; a second request, an unknown token
-   or one older than DOWNLOAD_LINK_MINUTES gets 404. */
-app.http('fileDownload', {
-  methods: ['GET'],
-  authLevel: 'function',
-  route: 'download/{token}',
-  handler: handler('fileDownload', async (request, context) => {
-    const file = blobImages.enabled() ? await blobImages.takeDownload(request.params.token) : null;
-    if (!file) {
-      context.log('fileDownload: link invalid, used or expired');
-      return {
-        status: 404,
-        body: 'このダウンロードリンクは無効か、使用済みまたは期限切れです。アプリからもう一度ダウンロードしてください。',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
-      };
-    }
-    context.log(`fileDownload: ${file.fileName} ${file.buffer.length} B`);
-    return {
-      status: 200,
-      body: file.buffer,
-      headers: {
-        'Content-Type': file.contentType,
-        'Content-Disposition': `attachment; filename="${file.fileName.replace(/[^\x20-\x7E]|"/g, '_')}"`,
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    };
-  }),
-});
-
 /* ------------------------------------------- GET /api/history/export
    CSV of the rows the History screen shows for the same filters (same parameters as
-   GET /api/history, without paging), as bytes or a short-lived link (see csvFile). */
+   GET /api/history, without paging), stored in Blob Storage; returns a short-lived link. */
 app.http('historyExport', {
   methods: ['GET'],
   authLevel: 'function',
@@ -296,14 +218,14 @@ app.http('historyExport', {
 
     const { all, matched } = await historyMatching(f, EXPORT_MAX_ROWS, context, 'historyExport');
     const fileName = historyCsv.fileName(new Date(), f.tzOffset);
-    const file = await csvFile(request, fileName, historyCsv.buildCsv(matched, f.tzOffset));
-    context.log(`historyExport: ${matched.length} of ${all.length} rows${downloadLinks(request) ? " (one-time link)" : ""}`);
+    const { url, expiresOn } = await blobImages.storeExport(fileName, historyCsv.buildCsv(matched, f.tzOffset));
+    context.log(`historyExport: ${matched.length} of ${all.length} rows`);
 
     return json(200, {
       rowCount: matched.length,
       totalCount: all.length,
       searchKeyword: f.keyword,
-      file,
+      file: { fileName, contentType: 'text/csv', url, expiresOn },
     });
   }),
 });
@@ -389,30 +311,6 @@ if (blobImages.enabled()) {
     }),
   });
 }
-
-/* ------------------------------------------- GET /api/history/{id}/image
-   The package's full image as bytes: { image: "data:<type>;base64,...", content_type,
-   bytes, original }. The original bytes when they are a browser format of at most
-   FULL_IMAGE_MAX_BYTES, otherwise a JPEG that fits (see blobImages.fullImage).
-   404 when the row does not exist or its image is not in Blob Storage. */
-app.http('historyImage', {
-  methods: ['GET'],
-  authLevel: 'function',
-  route: 'history/{id}/image',
-  handler: handler('historyImage', async (request, context) => {
-    const historyId = intOrNull(request.params.id);
-    if (!historyId || historyId < 1) return json(400, { error: 'id must be a positive integer' });
-    if (!blobImages.enabled()) return json(503, { error: 'images are not configured (BLOB_ACCOUNT_URL)' });
-
-    const rows = await exec('dbo.sp_history_image_get', [['history_id', sql.BigInt, historyId]], context);
-    if (!rows.length) return json(404, { error: 'history not found' });
-    const img = await blobImages.fullImage(rows[0].image_url);
-    if (!img) return json(404, { error: 'this package has no image in Blob Storage' });
-
-    context.log(`historyImage: ${historyId} ${img.content_type} ${img.bytes} B${img.original ? '' : ' (re-encoded)'}`);
-    return json(200, { image: img.data_uri, content_type: img.content_type, bytes: img.bytes, original: img.original });
-  }),
-});
 
 /* --------------------------- PATCH /api/history/{id}/planner-task
    Links the Planner task created by the flow back to a package registered without
@@ -556,13 +454,13 @@ app.http('employeeExport', {
 
     const { all, matched } = await employeesMatching(f, context, 'employeeExport');
     const fileName = employeeSearch.fileName(new Date(), f.tzOffset);
-    const file = await csvFile(request, fileName, employeeSearch.buildCsv(matched));
-    context.log(`employeeExport: ${matched.length} of ${all.length} rows${downloadLinks(request) ? " (one-time link)" : ""}`);
+    const { url, expiresOn } = await blobImages.storeExport(fileName, employeeSearch.buildCsv(matched));
+    context.log(`employeeExport: ${matched.length} of ${all.length} rows`);
 
     return json(200, {
       rowCount: matched.length,
       totalCount: all.length,
-      file,
+      file: { fileName, contentType: 'text/csv', url, expiresOn },
     });
   }),
 });
@@ -588,7 +486,7 @@ app.http('employeeImport', {
       if (!blobImages.enabled()) return null;
       try {
         const name = employeeCsv.errorFileName(new Date(), Number(b.tz_offset ?? -540) || 0);
-        const { url } = await csvFile(request, name, csv);
+        const { url } = await blobImages.storeExport(name, csv);
         return { fileName: name, url };
       } catch (e) {
         context.error(`employeeImport: error file not stored: ${e.message}`);

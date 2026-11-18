@@ -39,13 +39,8 @@ Datetime trong response là chuỗi UTC, ví dụ `2026-09-24T00:00:00.000Z`.
 | `history` | `historyInsert` | POST | `/history` |
 | `history` | `historySetPlannerTask` | PATCH | `/history/{history_id}/planner-task` |
 | `history` | `historySetDelivered` | POST | `/history/delivered` |
-| `history` | `historyImage` | GET | `/history/{history_id}/image` |
 | `department` | `departmentList` | GET | `/departments` |
 | `department` | `departmentInsert` | POST | `/departments` |
-
-`historyImage` hiện chỉ có trong bản sao **EDS-APIManagement1-img** (dùng cho app `EDS-App-Desktop-phase2-img`). Bản sao này cũng gửi `image_mode=inline` khi gọi `historyList`: `preview_url` là ảnh preview dạng data URI (`data:image/jpeg;base64,...`) và `image_url` là `null` với ảnh trong Blob Storage, nên trình duyệt không nhận URL storage hay SAS. Body gửi `historyImage`: `{"history_id": 123}`. Body trả về: `{"image": "data:<type>;base64,...", "content_type", "bytes", "original"}`; ảnh gốc nếu ≤ `FULL_IMAGE_MAX_BYTES` (mặc định 9 MB), lớn hơn thì nén lại thành JPEG cho vừa.
-
-Bản sao cũng gửi `file_mode=download` khi gọi `historyExport` / `employeeExport`: `file.url` là link dùng một lần trên APIM (`https://apim-eds-dev.azure-api.net/eds/download/<token>`, hết hạn sau `DOWNLOAD_LINK_MINUTES`, mặc định 5 phút) thay vì link SAS tới Blob Storage. Operation `GET /download/{token}` không yêu cầu token Entra (policy riêng `apim/eds-data-api.download.policy.xml`); token trong đường dẫn là thông tin xác thực, file bị xóa ngay khi tải. Function App cần app setting `DOWNLOAD_BASE_URL`.
 
 `employee.department_id` là số tự do trên nhân viên. Nó không phải khóa ngoại sang bảng `department`.
 
