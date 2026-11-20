@@ -77,6 +77,15 @@ test('fuzzy: minScore is a parameter (default 30)', () => {
   assert.deepEqual(ids(fuzzyMatchEmployees(rest, 'abcdefghij', '', 1, 95)), []);
 });
 
+test('fuzzy: nameWeight defaults to 0.7 (name × 0.7 + department × 0.3)', () => {
+  // name similarity 90, department similarity 0 (総務部 vs 人事課): 90 × 0.7 = 63
+  const r = fuzzyMatchEmployees([row(2, 'abcdefghix', '総務部')], 'abcdefghij', '人事課');
+  assert.equal(r.match_type, 'top_k');
+  assert.equal(r.candidates[0].name_score, 90);
+  assert.equal(r.candidates[0].department_score, 0);
+  assert.equal(r.candidates[0].score, 63);
+});
+
 test('fuzzy: empty receiver name or roster returns none', () => {
   assert.deepEqual(fuzzyMatchEmployees(roster, '', '', 1), { match_type: 'none', candidates: [] });
   assert.deepEqual(fuzzyMatchEmployees([], 'abc', '', 1), { match_type: 'none', candidates: [] });

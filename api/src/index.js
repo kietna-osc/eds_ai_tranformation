@@ -586,7 +586,7 @@ app.http('fuzzySearch', {
 
     const receiverName = String(pick('receiver_name', 'receiverName') ?? '');
     const department = String(pick('department', 'department') ?? '');
-    const nameWeight = Number(pick('name_weight', 'nameWeight') ?? 0.85);
+    const nameWeight = Number(pick('name_weight', 'nameWeight') ?? 0.7);
     const minScore = Number(pick('min_score', 'minScore') ?? 30);
 
     const roster = await exec('dbo.sp_employee_fuzzy_roster', [], context);

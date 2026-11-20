@@ -761,7 +761,7 @@
             "description": "Name score weight 0-1.",
             "schema": {
               "type": "number",
-              "default": 0.85
+              "default": 0.7
             }
           },
           {
@@ -801,11 +801,11 @@
                   },
                   "name_weight": {
                     "type": "number",
-                    "default": 0.85
+                    "default": 0.7
                   },
                   "nameWeight": {
                     "type": "number",
-                    "default": 0.85
+                    "default": 0.7
                   },
                   "min_score": {
                     "type": "number",
@@ -820,7 +820,7 @@
               "example": {
                 "receiverName": "前川 雄亮",
                 "department": "総務部",
-                "nameWeight": 0.85,
+                "nameWeight": 0.7,
                 "minScore": 30
               }
             }

@@ -7,7 +7,7 @@ function fuzzyMatchEmployees(
   roster,
   receiverName,
   department,
-  nameWeight = 0.85,
+  nameWeight = 0.7,
   minScore = 30
 ) {
   const employees = (roster || []).map(toRosterEmployee);
