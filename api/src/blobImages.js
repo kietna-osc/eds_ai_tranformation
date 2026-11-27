@@ -15,9 +15,22 @@
      BLOB_SAS_MINUTES       lifetime of read links (default 60)
      BLOB_PREVIEW_WIDTH     preview width in px (default 320)
      BLOB_EXPORT_CONTAINER  container for History CSV downloads (default history-exports)
-     BLOB_EXPORT_SAS_MINUTES lifetime of download links (default 15) */
+     BLOB_EXPORT_SAS_MINUTES lifetime of download links (default 15)
+     BLOB_LINK_BASE_URL     optional, for a storage account that is not publicly reachable
+                            (private endpoint + network security perimeter, the -net stack).
+                            Links then point to APIM instead of being SAS links, e.g. with
+                            https://apim-eds-dev.azure-api.net/eds-net:
+                              <base>/files/images/<blob path>?se=<expiry>&sig=<signature>
+                              <base>/files/exports/<blob path>?se=<expiry>&sig=<signature>
+                            The browser opens them without a token. APIM checks the signature
+                            and the expiry, reads the blob with its own managed identity and
+                            streams it back (deploy/lib/apim.ps1, Deploy-ApimBlobOperations).
+     BLOB_LINK_KEY          base64 HMAC-SHA256 key shared with APIM (named value); required
+                            with BLOB_LINK_BASE_URL. sig = base64url(HMAC(key, "<kind>/<path>\n<se>"))
+     BLOB_LINK_IMAGE_SECONDS    lifetime of image links (default 900: the History page stays open)
+     BLOB_LINK_DOWNLOAD_SECONDS lifetime of CSV links (default 60: the app downloads at once) */
 
-const { randomUUID } = require('crypto');
+const { randomUUID, createHmac } = require('crypto');
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MIME_TO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heif': 'heic', 'image/gif': 'gif' };
@@ -29,6 +42,20 @@ const sasMinutes = Number(process.env.BLOB_SAS_MINUTES) || 60;
 const previewWidth = Number(process.env.BLOB_PREVIEW_WIDTH) || 320;
 const exportContainerName = process.env.BLOB_EXPORT_CONTAINER || 'history-exports';
 const exportSasMinutes = Number(process.env.BLOB_EXPORT_SAS_MINUTES) || 15;
+const linkBaseUrl = (process.env.BLOB_LINK_BASE_URL || '').replace(/\/+$/, '');
+const linkImageSeconds = Number(process.env.BLOB_LINK_IMAGE_SECONDS) || 900;
+const linkDownloadSeconds = Number(process.env.BLOB_LINK_DOWNLOAD_SECONDS) || 60;
+
+/** Signed APIM link to a blob (BLOB_LINK_BASE_URL set): { url, expiresOn }. */
+function gatewayLink(kind, blobPath, seconds) {
+  const key = process.env.BLOB_LINK_KEY;
+  if (!key) throw new Error('BLOB_LINK_KEY is required with BLOB_LINK_BASE_URL');
+  const se = Math.floor(Date.now() / 1000) + seconds;
+  const sig = createHmac('sha256', Buffer.from(key, 'base64'))
+    .update(`${kind}/${blobPath}\n${se}`, 'utf8').digest('base64url');
+  const encoded = blobPath.split('/').map(encodeURIComponent).join('/');
+  return { url: `${linkBaseUrl}/files/${kind}/${encoded}?se=${se}&sig=${sig}`, expiresOn: new Date(se * 1000) };
+}
 
 const enabled = () => Boolean(accountUrl);
 
@@ -60,6 +87,7 @@ async function delegationKey() {
 /** Read-only https link to one blob, valid for BLOB_SAS_MINUTES; null without a path. */
 async function readUrl(blobPath) {
   if (!blobPath || !enabled()) return null;
+  if (linkBaseUrl) return gatewayLink('images', blobPath, linkImageSeconds).url;
   return signedUrl(containerName, blobPath, sasMinutes);
 }
 
@@ -84,15 +112,25 @@ function pathFromImageUrl(imageUrl) {
 /** Preview path for an original's blob path. */
 const previewPathFor = (blobPath) => blobPath.replace(/\.[^./]+$/, '') + '_preview.jpg';
 
-/** Read links for a history row's image_url: { image_blob_url, preview_url }, both null
- *  when the image is not in Blob Storage. */
+/** Read links for a history row's image_url: { image_blob_url, preview_url,
+ *  image_download_url }, all null when the image is not in Blob Storage.
+ *  image_download_url makes the browser save the original (Content-Disposition: attachment)
+ *  instead of showing it: the image viewer's download button. */
 async function imageLinks(imageUrl) {
   const blobPath = pathFromImageUrl(imageUrl);
-  if (!blobPath) return { image_blob_url: null, preview_url: null };
+  if (!blobPath) return { image_blob_url: null, preview_url: null, image_download_url: null };
   return {
     image_blob_url: await readUrl(blobPath),
     preview_url: await readUrl(previewPathFor(blobPath)),
+    image_download_url: await downloadUrl(blobPath),
   };
+}
+
+/** Link that downloads the original. Its own kind in signed links, so a view link cannot be
+ *  turned into a download link or back. */
+async function downloadUrl(blobPath) {
+  if (linkBaseUrl) return gatewayLink('image-downloads', blobPath, linkImageSeconds).url;
+  return (await signedUrl(containerName, blobPath, sasMinutes, blobPath.split('/').pop())).url;
 }
 
 /* Signs a read-only link. With fileName, the browser saves the blob under that
@@ -123,6 +161,7 @@ async function storeExport(fileName, text) {
   const blobPath = `${folder}/${randomUUID()}/${fileName}`;
   await service().getContainerClient(exportContainerName).getBlockBlobClient(blobPath)
     .uploadData(Buffer.from(text, 'utf8'), { blobHTTPHeaders: { blobContentType: 'text/csv; charset=utf-8' } });
+  if (linkBaseUrl) return gatewayLink('exports', blobPath, linkDownloadSeconds);
   return signedUrl(exportContainerName, blobPath, exportSasMinutes, fileName);
 }
 
