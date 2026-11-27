@@ -37,6 +37,101 @@ function Get-ApimPolicy($Cfg) {
     $xml
 }
 
+# Signed, token-free file links for an environment whose storage is not public (config.net.ps1).
+# GET /<api path>/files/<kind>/{*path}?se=<unix expiry>&sig=<signature> is opened by the browser
+# (Power Apps Image control, Download()), so it carries no token. Instead of the API policy
+# (no <base /> in inbound) APIM checks the signature that the Function App made with the same
+# key (api/src/blobImages.js): sig = base64url(HMAC-SHA256(key, "<kind>/<path>\n<se>")), and that
+# the link has not expired and lives at most LinkMaxSeconds. Then APIM reads the blob with its
+# managed identity (Storage Blob Data Reader; the storage perimeter lets APIM's IP in) and
+# streams it back: images inline, CSV files as attachments.
+function Deploy-ApimBlobOperations($Cfg) {
+    $a = $Cfg.Apim
+    $account = $a.BlobAccountUrl.TrimEnd('/')
+    $apiPath = "$(Get-ApimPath $Cfg)/apis/$($a.ApiId)"
+    foreach ($old in @($a.RemovedOperations)) {
+        if (-not $old) { continue }
+        try { Invoke-Arm DELETE "$apiPath/operations/$($old)?api-version=$ApimApiVersion" | Out-Null; Write-Note "Removed operation $old" } catch { }
+    }
+    foreach ($op in $a.BlobOperations) {
+        $opPath = "$apiPath/operations/$($op.Id)"
+        Invoke-Arm PUT "${opPath}?api-version=$ApimApiVersion" @{ properties = @{
+            displayName = $op.DisplayName; method = 'GET'; urlTemplate = "/files/$($op.Kind)/{*path}"
+            templateParameters = @(@{ name = 'path'; type = 'string'; required = $true })
+            description = "Signed link to a blob in $($op.Container) (no token; see deploy/lib/apim.ps1)."
+            responses = @() } } | Out-Null
+        $disposition = if ($op.Download) {
+            '@("attachment; filename=\"" + context.Request.MatchedParameters["path"].Split(''/'').Last() + "\"")'
+        } else { 'inline' }
+        $cache = if ($op.Download) { 'no-store' } else { 'private, max-age=600' }
+        $policy = @"
+<policies>
+    <inbound>
+        <!-- No <base />: the browser has no token; the link's signature replaces it. -->
+        <rate-limit-by-key calls="600" renewal-period="60" counter-key="@(&quot;$($a.RateLimitPrefix)files-&quot; + context.Request.IpAddress)" />
+        <set-variable name="linkOk" value="@{
+            var path = context.Request.MatchedParameters[&quot;path&quot;];
+            var seText = context.Request.Url.Query.GetValueOrDefault(&quot;se&quot;, &quot;&quot;);
+            var sig = context.Request.Url.Query.GetValueOrDefault(&quot;sig&quot;, &quot;&quot;);
+            long se;
+            if (path.Contains(&quot;..&quot;) || !long.TryParse(seText, out se)) { return false; }
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (now &gt; se || se &gt; now + $($a.LinkMaxSeconds)) { return false; }
+            var hmac = new System.Security.Cryptography.HMACSHA256(Convert.FromBase64String(&quot;{{$($a.LinkKeyNamedValue)}}&quot;));
+            var expected = Convert.ToBase64String(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(&quot;$($op.Kind)/&quot; + path + &quot;\n&quot; + seText)))
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            if (expected.Length != sig.Length) { return false; }
+            var diff = 0;
+            for (var i = 0; expected.Length &gt; i; i++) { diff |= expected[i] ^ sig[i]; }
+            return diff == 0;
+        }" />
+        <choose>
+            <when condition="@(!(bool)context.Variables[&quot;linkOk&quot;])">
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override"><value>text/plain; charset=utf-8</value></set-header>
+                    <set-body>The link is invalid or has expired.</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <set-backend-service base-url="$account/$($op.Container)" />
+        <rewrite-uri template="/{path}" copy-unmatched-params="false" />
+        <authentication-managed-identity resource="https://storage.azure.com/" />
+        <set-header name="x-ms-version" exists-action="override"><value>2023-11-03</value></set-header>
+    </inbound>
+    <backend><forward-request /></backend>
+    <outbound>
+        <choose>
+            <when condition="@(context.Response.StatusCode == 200)">
+                <set-header name="Content-Disposition" exists-action="override"><value>$disposition</value></set-header>
+                <set-header name="Cache-Control" exists-action="override"><value>$cache</value></set-header>
+            </when>
+            <otherwise>
+                <!-- No storage error details to the browser. -->
+                <set-header name="Content-Type" exists-action="override"><value>text/plain; charset=utf-8</value></set-header>
+                <set-body>@(context.Response.StatusCode == 404 ? &quot;Not found.&quot; : &quot;The file could not be read.&quot;)</set-body>
+            </otherwise>
+        </choose>
+        <set-header name="x-ms-request-id" exists-action="delete" />
+        <set-header name="x-ms-version" exists-action="delete" />
+        <set-header name="x-ms-creation-time" exists-action="delete" />
+        <set-header name="x-ms-lease-status" exists-action="delete" />
+        <set-header name="x-ms-lease-state" exists-action="delete" />
+        <set-header name="x-ms-blob-type" exists-action="delete" />
+        <set-header name="x-ms-server-encrypted" exists-action="delete" />
+        <set-header name="Server" exists-action="delete" />
+        <set-header name="apim-request-id" exists-action="delete" />
+    </outbound>
+    <on-error>
+        <set-header name="apim-request-id" exists-action="delete" />
+    </on-error>
+</policies>
+"@
+        Invoke-Arm PUT "$opPath/policies/policy?api-version=$ApimApiVersion" @{ properties = @{ format = 'rawxml'; value = $policy } } | Out-Null
+        Write-Note "Operation GET /$($a.Path)/files/$($op.Kind)/{*path} (signed link) -> $account/$($op.Container)"
+    }
+}
+
 function Deploy-Apim($Cfg) {
     $a = $Cfg.Apim
     Write-Step "Deploy APIM API $($a.ApiId) (path /$($a.Path)) on $($a.Name)"
@@ -72,6 +167,8 @@ function Deploy-Apim($Cfg) {
     $policyPath = "$(Get-ApimPath $Cfg)/apis/$($a.ApiId)/policies/policy?api-version=$ApimApiVersion"
     Invoke-Arm PUT $policyPath @{ properties = @{ format = 'rawxml'; value = (Get-ApimPolicy $Cfg) } } | Out-Null
     Write-Note 'Policy applied from apim/eds-data-api.policy.xml'
+    # Re-done after every import of the spec (operations outside it are not touched by the import).
+    if ($a.BlobOperations) { Deploy-ApimBlobOperations $Cfg }
     $gateway = Get-AzValue apim show -g $Cfg.ResourceGroup -n $a.Name --query gatewayUrl -o tsv
     Write-Note "Callers use $gateway/$($a.Path)"
 }

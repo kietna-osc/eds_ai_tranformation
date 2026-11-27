@@ -8,6 +8,7 @@ Deploy dev and test from your own machine. Run them in Windows PowerShell from t
 | `deploy-test.ps1` | Deploys the working tree to test: `sql`, `api`, `apim`, `powerplatform` |
 | `deploy-dev.ps1` | Deploys the working tree to dev: `sql`, `api`, `apim` |
 | `config.dev.ps1`, `config.test.ps1` | All names, URLs and values for each environment. The scripts hardcode none of them. |
+| `setup-net.ps1`, `deploy-net.ps1`, `setup-net-flows.ps1`, `build-net-app.ps1`, `config.net.ps1` | The network-isolated copy of dev. See [Net](#net-network-isolated-copy-of-dev). |
 
 ```powershell
 az login                               # the scripts use your account; nothing is stored
@@ -74,3 +75,73 @@ The exported solution contains the flows' client secret. It is written to `deplo
 - **SqlPackage fails during Publish:** the database is left partly filled. Re-run with `-RecopyDatabase` after fixing the cause.
 - **Why `func-eds-test` is in East US:** Azure does not let this subscription create App Service plans in Central US ("not allowed to create or update the serverfarm"). A new app on dev's existing Central US plan could not be configured either. In East US, Azure created `EastUSLinuxDynamicPlan`, which is also where `apim-eds-dev` runs. The app's storage and database stay in Central US.
 - **The SQL firewall blocks you:** the scripts add a rule named `deploy-<your Windows user>` for your current IP automatically.
+
+## Net: network-isolated copy of dev
+
+A separate copy of dev in which the database and the image storage cannot be reached from the internet. It shares the resource group, `apim-eds-dev` and the AI services with dev. Everything else is its own, in **Central US**.
+
+| | Dev | Net |
+|---|---|---|
+| Function App | `func-eds-dev` (Linux Consumption) | `func-eds-net` (**Flex Consumption**, VNet integration into `vnet-eds-net/snet-func`) |
+| SQL | `sql-eds-dev1` / `eds-db`, Azure services allowed | `sql-eds-net2` / `eds-db-net`, **no** "Allow Azure services": a VNet rule for `snet-func` (service endpoint `Microsoft.Sql`) and an IP rule for your machine |
+| Image storage | `stedsimages1008`, public endpoint + SAS links | `stedsimagesnet1125`: private endpoint in `snet-pe` for uploads, network security perimeter `nsp-eds-net` for downloads (APIM's IP only) |
+| APIM API | `eds-data-api`, `/eds` | `eds-data-api-net`, `/eds-net`, plus the signed-link operations `GET /eds-net/files/images/{*path}`, `/files/image-downloads/{*path}` and `/files/exports/{*path}` |
+| Flows | `EDS-APIManagement1`, `EDS-EmployeeImport`, `EDS-NotifySelected`, `EDS-ProcessLabel`, `EDS-PlannerStatusSync` | the same names with `-net`, in dev's environment |
+| App | `EDS-App-Desktop-phase2` | `EDS-App-Desktop-phase2-net`, in dev's environment |
+
+SharePoint, Teams and Planner are shared with dev.
+
+```
+Upload:   app -> EDS-NotifySelected-net -> APIM /eds-net/images -> func-eds-net -> private endpoint -> blob
+Download: 1. app -> EDS-APIManagement1-net (token) -> APIM /eds-net -> func-eds-net: returns a signed link
+          2. browser -> APIM /eds-net/files/... (checks signature + expiry) -> APIM's managed identity -> perimeter rule -> blob
+SQL:      func-eds-net -> snet-func (service endpoint) -> sql-eds-net2 VNet rule
+```
+
+The perimeter only concerns downloads. The function's uploads arrive through the private endpoint, which the perimeter does not filter.
+
+### Signed file links
+
+The storage is not public, so there are no SAS links. With `BLOB_LINK_BASE_URL` and `BLOB_LINK_KEY` set, the function returns signed APIM links instead, in the same fields the app already reads: `preview_url`, `image_blob_url`, `file.url` and `errorFile.url`. History rows also get `image_download_url` for the image viewer's download button:
+
+```
+https://apim-eds-dev.azure-api.net/eds-net/files/images/2026/11/<id>_preview.jpg?se=<unix expiry>&sig=<signature>
+sig = base64url(HMAC-SHA256(key, "<images|image-downloads|exports>/<blob path>\n<se>"))
+```
+
+Getting the link (step 1) goes through the existing flow and needs the API token. Opening the link (step 2) needs no token: the browser opens it from the Image control or `Download()`. The APIM operation:
+
+- refuses with **403** any link whose signature does not match, that has expired, or that lives longer than `LinkMaxSeconds` (1 hour);
+- reads the blob with APIM's managed identity;
+- streams it back: images `inline` with `Cache-Control: private, max-age=600`; image downloads and CSV files as `attachment; filename="..."` with `no-store`. Storage error details are not passed on.
+
+The link kind is part of the signature, so a view link cannot be turned into a download link or back.
+
+The flows need no change for files. The app handles these links like the SAS links before; the only addition is the **⬇ ダウンロード** button in the History image viewer, next to ✕ 閉じる, which `build-net-app.ps1` adds. It is hidden for old images that are not in Blob Storage.
+
+| Setting on `func-eds-net` | Value |
+|---|---|
+| `BLOB_LINK_IMAGE_SECONDS` | `900`: previews and full images. The History page stays open, and the gallery reloads images. |
+| `BLOB_LINK_DOWNLOAD_SECONDS` | `60`: CSV files. The app downloads at once; this leaves time for the flow. |
+| `BLOB_LINK_KEY` | Made by `setup-net.ps1`. The same value is in APIM's secret named value `net-link-key`. Not in any file. |
+
+A link is a bearer link: anyone who has it can use it until it expires. `.\deploy\setup-net.ps1 -RotateLinkKey` replaces the key in both places, which invalidates every link handed out so far.
+
+### Setting it up
+
+```powershell
+.\deploy\setup-net.ps1                     # Azure resources, dev's data and images; perimeter in Learning mode
+.\deploy\deploy-net.ps1                    # code, SQL scripts, APIM API and signed-link operations
+.\deploy\setup-net-flows.ps1               # the five -net flows, from the live dev flows
+.\deploy\build-net-app.ps1                 # deploy/.out/app-net/EDS-App-Desktop-phase2-net.msapp
+.\deploy\setup-net.ps1 -EnforcePerimeter   # after testing: only APIM and the private endpoint reach the storage
+```
+
+Open the `.msapp` in Power Apps Studio (File > Open > Browse), then File > Save as `EDS-App-Desktop-phase2-net`, allow the connections and publish.
+
+To pick up later changes to dev's flows or app, run `setup-net-flows.ps1` or `build-net-app.ps1` again. Both start from the live dev version.
+
+- **Region:** everything is in one region, because a SQL service endpoint only reaches servers in the VNet's region. In 2026-11 this subscription could not create SQL servers in East US, so the stack is in Central US. Flex Consumption apps can be created there; Consumption plans cannot.
+- **Your machine and the storage:** once the perimeter is Enforced, your own `az storage blob` commands are refused. To copy images again, add your IP as a perimeter inbound rule, or switch the association back to Learning mode.
+- **Perimeter logs:** workspace `log-eds-net`, table `NSPAccessLogs`.
+- **`EDS-PlannerStatusSync-net`** runs hourly like dev's. It posts only failures to the shared Teams channel, marked `【EDS-net】`.
