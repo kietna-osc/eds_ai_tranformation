@@ -9,8 +9,10 @@
 
    File links need no flow change: the API returns signed APIM links (api/src/blobImages.js)
    that the app opens directly, as it did with SAS links.
-     EDS-PlannerStatusSync  posts only failures to the shared Teams channel, marked [EDS-net]. */
+     EDS-PlannerStatusSync  posts only failures to the shared Teams channel, marked [EDS-net].
+     EDS-APIManagement1     gets the History image actions (flow-images.js), as dev's. */
 const fs = require('fs');
+const { addHistoryImages } = require('./flow-images');
 
 const [, , inFile, outFile, varsFile] = process.argv;
 const live = JSON.parse(fs.readFileSync(inFile, 'utf8'));
@@ -30,6 +32,8 @@ if (name === 'EDS-PlannerStatusSync') {
   const p = A.Notify_failure.inputs.parameters;
   p['body/messageBody'] = p['body/messageBody'].split('【EDS】').join('【EDS-net】');
 }
+
+if (name === 'EDS-APIManagement1') addHistoryImages(def, name);
 
 if (text.includes('/eds/') && JSON.stringify(def).match(/azure-api\.net\/eds\//)) {
   throw new Error(`${name}: still calls the dev API path /eds/`);

@@ -8,6 +8,7 @@
      sp_employee_list    department_name exact (unused by the handlers now), ordered by
                          full_name, then pages
      sp_set_delivered    rows_updated 1; history_id 404 -> 0, history_id 400 -> 50001
+     sp_history_image_get image_url of data.history's row with that history_id
      sp_employee_upsert  INSERT / UPDATE per row (UPDATE when the id is in data.employees);
                          id DROP throws a retryable error, BOOM a non-retryable one
    Set `data.history` / `data.employees` before calling a handler. */
@@ -40,6 +41,8 @@ async function exec(proc, params) {
   } else if (proc === 'dbo.sp_employee_list') {
     rows = data.employees.filter((r) => p.department_name === null || r.department_name === p.department_name)
       .sort((a, b) => String(a.full_name ?? '').localeCompare(String(b.full_name ?? '')) || a.employee_id.localeCompare(b.employee_id));
+  } else if (proc === 'dbo.sp_history_image_get') {
+    return data.history.filter((r) => r.history_id === p.history_id).map((r) => ({ image_url: r.image_url }));
   } else if (proc === 'dbo.sp_history_insert_v2') {
     return [{ history_id: 101 }];
   } else if (proc === 'dbo.sp_set_delivered') {
@@ -77,6 +80,19 @@ const fakes = {
   [src('blobImages.js')]: {
     enabled: () => true,
     imageLinks: async () => ({}),
+    // Fake blob images: image_url "blob:<name>" is in Blob Storage; "blob:broken" fails to read.
+    pathFromImageUrl: (u) => (typeof u === 'string' && u.startsWith('blob:') ? u.slice(5) : null),
+    inlineImageFields: async (u) => {
+      if (u === 'blob:broken') throw new Error('read failed');
+      if (typeof u === 'string' && u.startsWith('blob:')) {
+        return { image_url: null, preview_url: `data:image/jpeg;base64,${u.slice(5)}`, image_blob_url: null, image_download_url: null, image_in_blob: true };
+      }
+      return { preview_url: null, image_blob_url: null, image_download_url: null, image_in_blob: false };
+    },
+    fullImage: async (u) => (typeof u === 'string' && u.startsWith('blob:')
+      ? { data_uri: 'data:image/png;base64,AAAA', content_type: 'image/png', bytes: 3, original: true } : null),
+    imageDownloadLink: async (u) => (typeof u === 'string' && u.startsWith('blob:')
+      ? { url: `https://apim/files/image-downloads/${u.slice(5)}?se=1&sig=x`, expiresOn: new Date(0), fileName: u.slice(5) } : null),
     storeExport: async (fileName, text) => {
       if (data.failExport) throw new Error('blob unavailable');
       stored.push({ fileName, text });
@@ -107,6 +123,12 @@ async function call(name, query) {
   return handlers[name]({ query: q }, context);
 }
 
+/** Calls a GET handler with route params. */
+async function get(name, params, query = {}) {
+  calls.length = 0;
+  return handlers[name]({ query: new URLSearchParams(query), params }, context);
+}
+
 /** Calls a POST/PATCH/DELETE handler with a JSON body and optional route params. */
 async function post(name, body, params = {}) {
   calls.length = 0;
@@ -116,4 +138,4 @@ async function post(name, body, params = {}) {
 /** CSV text -> data lines (no BOM, no header, no trailing blank). */
 const csvLines = (text) => text.replace(/^﻿/, '').trim().split('\r\n').slice(1);
 
-module.exports = { handlers, calls, stored, data, call, post, csvLines };
+module.exports = { handlers, calls, stored, data, call, get, post, csvLines };

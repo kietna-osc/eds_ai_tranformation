@@ -65,22 +65,11 @@ function Set-PerimeterAssociation([string]$Mode) {
 }
 
 # The key that signs file links: func-eds-net's BLOB_LINK_KEY and APIM's named value hold the
-# same value. Made once (32 random bytes); -RotateLinkKey replaces it, which invalidates every
-# link handed out so far. Through ARM, so the key never appears on a command line.
+# same value (Set-FileLinkKey, deploy/lib/apim.ps1). -RotateLinkKey replaces it, which
+# invalidates every link handed out so far.
 function Set-LinkKey([switch]$Rotate) {
     Write-Step 'File link signing key'
-    $site = "$(Get-ResourceGroupPath $cfg)/providers/Microsoft.Web/sites/$($fa.Name)"
-    $settings = (Invoke-Arm POST "$site/config/appsettings/list?api-version=2023-12-01").properties
-    $key = $settings.BLOB_LINK_KEY
-    if (-not $key -or $Rotate) {
-        $bytes = New-Object byte[] 32
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        $key = [Convert]::ToBase64String($bytes)
-        $settings | Add-Member -NotePropertyName BLOB_LINK_KEY -NotePropertyValue $key -Force
-        Invoke-Arm PUT "$site/config/appsettings?api-version=2023-12-01" @{ properties = $settings } | Out-Null
-        Write-Note "$(if ($Rotate) { 'New' } else { 'Created' }) BLOB_LINK_KEY on $($fa.Name)"
-    } else { Write-Note "BLOB_LINK_KEY exists on $($fa.Name)" }
-    Set-ApimNamedValue $cfg $cfg.Apim.LinkKeyNamedValue $key $true
+    Set-FileLinkKey $cfg -Rotate:$Rotate
 }
 
 if ($RotateLinkKey) {

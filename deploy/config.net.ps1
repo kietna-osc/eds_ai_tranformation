@@ -97,11 +97,12 @@
         RateLimitPrefix   = 'net-'
         # Signed-link file operations, served by APIM itself (managed identity), not by the function.
         # No token: the browser opens them. The signature and expiry are checked instead.
+        # Downloads (OneTime) work once.
         BlobOperations = @(
             @{ Id = 'net-file-image';  Kind = 'images';  Container = 'history-images';  DisplayName = 'Image (signed link)'; Download = $false }
-            @{ Id = 'net-file-export'; Kind = 'exports'; Container = 'history-exports'; DisplayName = 'CSV file (signed link)'; Download = $true }
+            @{ Id = 'net-file-export'; Kind = 'exports'; Container = 'history-exports'; DisplayName = 'CSV file (signed link)'; Download = $true; OneTime = $true }
             # The image viewer's download button: the original image, saved instead of shown.
-            @{ Id = 'net-file-image-download'; Kind = 'image-downloads'; Container = 'history-images'; DisplayName = 'Image download (signed link)'; Download = $true }
+            @{ Id = 'net-file-image-download'; Kind = 'image-downloads'; Container = 'history-images'; DisplayName = 'Image download (signed link)'; Download = $true; OneTime = $true }
         )
         RemovedOperations  = @('net-image-get', 'net-export-get')   # the earlier token + JSON version
         BlobAccountUrl     = 'https://stedsimagesnet1125.blob.core.windows.net'
