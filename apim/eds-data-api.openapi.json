@@ -134,6 +134,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "image_mode",
+            "in": "query",
+            "description": "inline: previews as data URIs (preview_url), image_in_blob set, no storage URLs or links. The full image and a download link come from /history/{id}/image and /history/{id}/image/download-link.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "inline"
+              ]
+            }
           }
         ],
         "responses": {
@@ -379,6 +390,58 @@
           },
           "404": {
             "description": "history_id not found."
+          }
+        }
+      }
+    },
+    "/history/{id}/image": {
+      "get": {
+        "summary": "Full image (bytes)",
+        "description": "The package image as a data URI: { image, content_type, bytes, original }. Larger than FULL_IMAGE_MAX_BYTES or not a browser format: re-encoded JPEG.",
+        "operationId": "history-image",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "history_id returned by List history.",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image."
+          },
+          "404": {
+            "description": "history_id not found, or the image is not in Blob Storage."
+          }
+        }
+      }
+    },
+    "/history/{id}/image/download-link": {
+      "get": {
+        "summary": "Image download link",
+        "description": "A new link that downloads the original image: { url, expiresOn, fileName }. Lives BLOB_LINK_DOWNLOAD_SECONDS (60) and works once.",
+        "operationId": "history-image-download-link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "history_id returned by List history.",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The link."
+          },
+          "404": {
+            "description": "history_id not found, or the image is not in Blob Storage."
           }
         }
       }

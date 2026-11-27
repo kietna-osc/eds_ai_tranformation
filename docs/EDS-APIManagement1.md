@@ -39,6 +39,8 @@ Datetime trong response là chuỗi UTC, ví dụ `2026-09-24T00:00:00.000Z`.
 | `history` | `historyInsert` | POST | `/history` |
 | `history` | `historySetPlannerTask` | PATCH | `/history/{history_id}/planner-task` |
 | `history` | `historySetDelivered` | POST | `/history/delivered` |
+| `history` | `historyImage` | GET | `/history/{history_id}/image` |
+| `history` | `historyImageDownload` | GET | `/history/{history_id}/image/download-link` |
 | `department` | `departmentList` | GET | `/departments` |
 | `department` | `departmentInsert` | POST | `/departments` |
 
@@ -396,6 +398,8 @@ Mỗi kiện hàng hiện **1 dòng = phiên bản mới nhất**. Từ `21_hist
 
 `department_id` lọc theo `recipient_department_id`. Khoảng ngày là inclusive: `notified_at`/`delivered_at` từ start đến end. Chuỗi chỉ có ngày được hiểu là `00:00:00Z`, nên end của cả ngày phải là `2026-09-10T23:59:59Z`.
 
+`"image_mode": "inline"` (màn hình History gửi): `preview_url` là ảnh preview 320 px dạng data URI, `image_in_blob = true` với ảnh nằm trong Blob Storage (khi đó `image_url` bị ẩn), và không có link nào (`image_blob_url`, `image_download_url` = null). Ảnh đầy đủ lấy bằng `historyImage`, link tải bằng `historyImageDownload`. Nếu không gửi `image_mode`, response vẫn có link xem ảnh như trước.
+
 `content` mẫu:
 
 ```json
@@ -480,6 +484,22 @@ Response **200**:
 ```
 
 **400** khi `status` khác `Unknown`/`Identified`, hoặc một mốc ngày không parse được.
+
+### historyImage
+
+Ảnh đầy đủ của một kiện, dạng bytes (data URI). Màn hình History gọi action này khi bấm vào preview của dòng có `image_in_blob = true`. `history_id` là id mà `historyList` trả về.
+
+`content` mẫu: `{ "history_id": 237 }`
+
+Response **200**: `{ "image": "data:image/png;base64,...", "content_type": "image/png", "bytes": 900401, "original": true }`. Nếu ảnh lớn hơn `FULL_IMAGE_MAX_BYTES` (9 MB), hoặc không ở định dạng trình duyệt hiển thị được, ảnh được encode lại thành JPEG (`original: false`). **404** khi không có dòng, hoặc ảnh không nằm trong Blob Storage.
+
+### historyImageDownload
+
+Link tải ảnh gốc, **tạo mới cho mỗi lần bấm** nút ⬇ ダウンロード. Link sống 60 giây và **chỉ dùng được 1 lần**: lần thứ hai APIM trả 403. App gọi `Download(url)` ngay.
+
+`content` mẫu: `{ "history_id": 237 }`
+
+Response **200**: `{ "url": "https://apim-eds-dev.azure-api.net/eds/files/image-downloads/...?se=...&sig=...", "expiresOn": "...", "fileName": "<id>.png" }`. **404** giống `historyImage`.
 
 ### historyInsert
 

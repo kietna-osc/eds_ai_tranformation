@@ -102,6 +102,20 @@ const pageBody = (page, pageSize, totalCount, value) => ({
 const paginate = (rows, page, pageSize) =>
   rows.slice((page - 1) * pageSize, page * pageSize);
 
+/** Promise.all over items with at most `limit` calls of fn running at once; keeps order. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 /** Wraps a handler so an unexpected failure never leaks SQL detail to the client. */
 const handler = (name, fn) => async (request, context) => {
   try {
@@ -185,18 +199,34 @@ app.http('historyList', {
       totalCount = Number(rows[0]?.total_count ?? 0);
     }
 
+    // image_mode=inline (the History screen): preview_url is the preview's bytes (data URI),
+    // image_in_blob says the full image and a download link can be asked for by history_id
+    // (GET /api/history/{id}/image, /image/download-link), and no storage URL or link is sent.
+    // Otherwise preview_url / image_blob_url / image_download_url are read links (blobImages.js).
+    // All null when image_url is not a blob URL.
+    const inline = String(q.get('image_mode') ?? '').toLowerCase() === 'inline';
+    const value = await mapLimit(rows, 25, async (row) => {
+      if (!inline) return { ...toHistory(row), ...(await blobImages.imageLinks(row.image_url)) };
+      try {
+        return { ...toHistory(row), ...(await blobImages.inlineImageFields(row.image_url)) };
+      } catch (e) {
+        // one unreadable preview must not fail the page
+        context.warn(`historyList: preview of ${row.history_id} failed: ${e.message}`);
+        const inBlob = Boolean(blobImages.pathFromImageUrl(row.image_url));
+        return {
+          ...toHistory(row), ...(inBlob ? { image_url: null } : {}),
+          preview_url: null, image_blob_url: null, image_download_url: null, image_in_blob: inBlob,
+        };
+      }
+    });
+
     return json(200, {
       page,
       pageSize,
       totalCount,
       totalPages: Math.ceil(totalCount / pageSize),
       count: rows.length,
-      // preview_url / image_blob_url: read-only links valid for BLOB_SAS_MINUTES,
-      // null when image_url is not a blob URL.
-      value: await Promise.all(rows.map(async (row) => ({
-        ...toHistory(row),
-        ...(await blobImages.imageLinks(row.image_url)),
-      }))),
+      value,
     });
   }),
 });
@@ -311,6 +341,60 @@ if (blobImages.enabled()) {
     }),
   });
 }
+
+/** image_url of a package by the history_id the list returns; undefined when the row does not exist. */
+async function historyImageUrl(historyId, context) {
+  const rows = await exec('dbo.sp_history_image_get', [['history_id', sql.BigInt, historyId]], context);
+  return rows.length ? rows[0].image_url : undefined;
+}
+
+/* ------------------------------------------- GET /api/history/{id}/image
+   The package's full image as bytes: { image: "data:<type>;base64,...", content_type,
+   bytes, original }. The original bytes when they are a browser format of at most
+   FULL_IMAGE_MAX_BYTES, otherwise a JPEG that fits (see blobImages.fullImage).
+   404 when the row does not exist or its image is not in Blob Storage. */
+app.http('historyImage', {
+  methods: ['GET'],
+  authLevel: 'function',
+  route: 'history/{id}/image',
+  handler: handler('historyImage', async (request, context) => {
+    const historyId = intOrNull(request.params.id);
+    if (!historyId || historyId < 1) return json(400, { error: 'id must be a positive integer' });
+    if (!blobImages.enabled()) return json(503, { error: 'images are not configured (BLOB_ACCOUNT_URL)' });
+
+    const imageUrl = await historyImageUrl(historyId, context);
+    if (imageUrl === undefined) return json(404, { error: 'history not found' });
+    const img = await blobImages.fullImage(imageUrl);
+    if (!img) return json(404, { error: 'this package has no image in Blob Storage' });
+
+    context.log(`historyImage: ${historyId} ${img.content_type} ${img.bytes} B${img.original ? '' : ' (re-encoded)'}`);
+    return json(200, { image: img.data_uri, content_type: img.content_type, bytes: img.bytes, original: img.original });
+  }),
+});
+
+/* ------------------------------ GET /api/history/{id}/image/download-link
+   A new link that downloads the package's original image: { url, expiresOn, fileName }.
+   Asked for on each click of the image viewer's download button. The link lives
+   BLOB_LINK_DOWNLOAD_SECONDS (60) and, as a signed APIM link, works once.
+   404 when the row does not exist or its image is not in Blob Storage. */
+app.http('historyImageDownload', {
+  methods: ['GET'],
+  authLevel: 'function',
+  route: 'history/{id}/image/download-link',
+  handler: handler('historyImageDownload', async (request, context) => {
+    const historyId = intOrNull(request.params.id);
+    if (!historyId || historyId < 1) return json(400, { error: 'id must be a positive integer' });
+    if (!blobImages.enabled()) return json(503, { error: 'images are not configured (BLOB_ACCOUNT_URL)' });
+
+    const imageUrl = await historyImageUrl(historyId, context);
+    if (imageUrl === undefined) return json(404, { error: 'history not found' });
+    const link = await blobImages.imageDownloadLink(imageUrl);
+    if (!link) return json(404, { error: 'this package has no image in Blob Storage' });
+
+    context.log(`historyImageDownload: ${historyId} ${link.fileName}`);
+    return json(200, link);
+  }),
+});
 
 /* --------------------------- PATCH /api/history/{id}/planner-task
    Links the Planner task created by the flow back to a package registered without

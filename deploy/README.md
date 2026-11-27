@@ -7,6 +7,7 @@ Deploy dev and test from your own machine. Run them in Windows PowerShell from t
 | `setup-test.ps1` | Creates the test resources and copies dev's data into them. Run it once; re-running it is safe. |
 | `deploy-test.ps1` | Deploys the working tree to test: `sql`, `api`, `apim`, `powerplatform` |
 | `deploy-dev.ps1` | Deploys the working tree to dev: `sql`, `api`, `apim` |
+| `update-dev-flow.ps1`, `build-dev-app.ps1` | History images as bytes and one-time downloads in dev's flow and app. See [History images and downloads (dev)](#history-images-and-downloads-dev). |
 | `config.dev.ps1`, `config.test.ps1` | All names, URLs and values for each environment. The scripts hardcode none of them. |
 | `setup-net.ps1`, `deploy-net.ps1`, `setup-net-flows.ps1`, `build-net-app.ps1`, `config.net.ps1` | The network-isolated copy of dev. See [Net](#net-network-isolated-copy-of-dev). |
 
@@ -43,7 +44,33 @@ The numbered scripts at the repository root (`17_something.sql` and later) are t
 - **A script you already ran by hand on dev:** run `-BaselineSql` again on dev so it isn't run twice.
 - **Don't name dev's resources in new scripts.** Use `$(FUNC_APP)` for the Function App's database user and `$(BLOB_ACCOUNT_URL)` for the image storage. The values come from the config file. `config.test.ps1` also rewrites `func-eds-dev` and the dev storage URL in older-style scripts, but don't rely on that.
 - **Never recreate the Function App's database user in a migration.** The user's SID differs between environments. `setup-test.ps1` creates it.
+- **Dev has no `dbo.deploy_log` yet** (2026-11): `-Parts sql` on dev would run every script from `17_*` again. Until `-BaselineSql` has been run there, run single scripts with `-SqlFile`, e.g. `.\deploy\deploy-dev.ps1 -Parts sql -SqlFile 25_history_image_get.sql`.
 - **Scripts that can't run inside a transaction** (e.g. `ALTER DATABASE`): make the first line `-- deploy: no-transaction`.
+
+## History images and downloads (dev)
+
+The History screen gets images as bytes, not links. Every download link works once and lives 60 seconds.
+
+| What | How |
+|---|---|
+| Previews | `historyList` with `image_mode=inline`: `preview_url` is the 320 px preview as a data URI. `image_in_blob` is true for images in Blob Storage, whose `image_url` is then hidden. |
+| Full image | `GET /history/{id}/image` (flow action `historyImage`): `{ image: "data:...", content_type, bytes, original }` |
+| Image download | `GET /history/{id}/image/download-link` (flow action `historyImageDownload`): a new link for each click of ⬇ ダウンロード in the image viewer |
+| CSV downloads | History and Employee export, and the import error file: as before, but the link is the one-time APIM link |
+
+Download links are signed APIM links (`/eds/files/image-downloads/...`, `/eds/files/exports/...`), like the net stack's (see [Signed file links](#signed-file-links)). APIM checks the signature and the 60-second expiry and lets each link through once: its signature goes into APIM's built-in cache, and a second request gets 403 "This link has already been used". APIM reads the blob with its managed identity. Callers that do not send `image_mode=inline` (an app not updated yet) get `/eds/files/images/...` view links (15 minutes, not one-time) instead of SAS links.
+
+```powershell
+.\deploy\deploy-dev.ps1 -Parts sql -SqlFile 25_history_image_get.sql   # sp_history_image_get
+.\deploy\deploy-dev.ps1 -Parts api,apim   # code; file operations, key eds-link-key, link settings on func-eds-dev
+.\deploy\update-dev-flow.ps1              # EDS-APIManagement1: image_mode, historyImage, historyImageDownload
+.\deploy\build-dev-app.ps1                # deploy/.out/app-dev/EDS-App-Desktop-phase2.msapp
+```
+
+`update-dev-flow.ps1` saves the flow as it was before the change to `deploy/.out/flow-backup/`. That file contains the client secret. Open the `.msapp` in Power Apps Studio over `EDS-App-Desktop-phase2` (File > Open > Browse), then Save and Publish.
+
+- **The import error file** is downloaded by the popup's OK button. With a 60-second link, a user who leaves the popup open longer gets 403.
+- **One-time is per APIM instance and not durable:** an APIM restart forgets the used links. They still end at their expiry.
 
 ## Power Platform
 
