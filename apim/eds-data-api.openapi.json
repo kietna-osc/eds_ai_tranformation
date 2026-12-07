@@ -1199,6 +1199,43 @@
           }
         }
       }
+    },
+    "/ocr/read-voted": {
+      "post": {
+        "summary": "OCR with line-variant vote",
+        "description": "DI prebuilt-read on the image, then every line with a weak handwritten word (confidence < 0.92) is cropped into 7 variants (bw, gauss1, median3, close3, sharpen, gamma0.6, adaptive_gauss), each read by DI, and the weak words are voted (api/src/ocrVariantVote.js). Body as DI analyze; response as DI final result, corrected text in analyzeResult.content. Test path for EDS-ProcessLabel-variant.",
+        "operationId": "ocr-read-voted",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "base64Source"
+                ],
+                "properties": {
+                  "base64Source": {
+                    "type": "string",
+                    "description": "Base64 image (JPEG / PNG)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ status: succeeded, analyzeResult } with analyzeResult.content corrected and analyzeResult.variantVote."
+          },
+          "400": {
+            "description": "base64Source missing."
+          },
+          "502": {
+            "description": "{ status: failed, error: { message } } (DI failed)."
+          }
+        }
+      }
     }
   },
   "components": {

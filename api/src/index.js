@@ -814,6 +814,31 @@ route('employeeDelete', {
   }),
 });
 
+/* ------------------------------------------ POST /api/ocr/read-voted
+   DI prebuilt-read plus the line-variant vote (ocrVariantVote.js). Body as DI's analyze request
+   ({ "base64Source": "..." }); response as DI's final result ({ status, analyzeResult }), with the
+   corrected text in analyzeResult.content. Errors: { status: 'failed', error: { message } }. */
+route('ocrReadVoted', {
+  methods: ['POST'],
+  authLevel: AUTH_LEVEL,
+  route: 'ocr/read-voted',
+  handler: async (request, context) => {
+    try {
+      const b = await request.json().catch(() => null);
+      if (!b || typeof b.base64Source !== 'string' || !b.base64Source) {
+        return json(400, { status: 'failed', error: { message: 'base64Source is required' } });
+      }
+      const result = await require('./ocrVariantVote').readVoted(b.base64Source, (m) => context.warn(m));
+      const vv = result.analyzeResult && result.analyzeResult.variantVote;
+      if (vv) context.log(`read-voted: weak ${vv.weakWords} on ${vv.lines} lines, changed ${vv.changed.length}, DI calls ${vv.diCalls}, ${JSON.stringify(vv.ms)}${vv.skipped ? ', skipped: ' + vv.skipped : ''}`);
+      return json(result.status === 'succeeded' ? 200 : 502, result);
+    } catch (e) {
+      context.error(`ocrReadVoted failed: ${e.message}`, e.stack);
+      return json(502, { status: 'failed', error: { message: e.message } });
+    }
+  },
+});
+
 /* --------------------------------------------------- GET /api/health
    Anonymous and does not touch SQL, so it can be probed without waking the
    database or holding a token. */
