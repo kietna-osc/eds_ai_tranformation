@@ -7,15 +7,43 @@
     ResourceGroup  = 'rg-kietna-1422'
     Location       = 'centralus'
 
+    # As dev: SQL accepts func-eds-test only through this VNet, the image storage only through
+    # its private endpoint (and APIM through the perimeter). Made by setup-vnet.ps1 and
+    # setup-private-blob.ps1 -Environment test.
+    Network = @{
+        VNet            = 'vnet-eds-test'
+        AddressSpace    = '10.62.0.0/16'
+        FuncSubnet      = @{ Name = 'snet-func'; Prefix = '10.62.1.0/24' }   # Flex integration, Microsoft.Sql endpoint
+        PeSubnet        = @{ Name = 'snet-pe';   Prefix = '10.62.2.0/24' }
+        DnsZone         = 'privatelink.blob.core.windows.net'                 # shared with dev and net
+        PrivateEndpoint = 'pe-stedsimagestest1013-blob'
+    }
+    Perimeter = @{
+        Name         = 'nsp-eds-test'
+        Profile      = 'profile-eds-test'
+        Association  = 'assoc-stedsimagestest1013'
+        InboundRule  = 'allow-apim'
+        LogWorkspace = 'log-eds-test'
+    }
+
     FunctionApp = @{
         Name           = 'func-eds-test'
         RuntimeStorage = 'stedstest1013'    # the Functions host's own storage and deployment packages
-        PlanType       = 'Consumption'      # Linux Consumption, as dev ('FlexConsumption' also supported)
-        # Azure does not let this subscription create App Service plans in Central US
-        # ("not allowed to create or update the serverfarm"), so the app runs in East US,
-        # next to apim-eds-dev. Its storage and database stay in Central US.
-        Location       = 'eastus'
+        # Flex Consumption in Central US, as dev (moved 2026-11-30 from Linux Consumption in East US:
+        # Consumption cannot join a VNet, and a SQL service endpoint only works in the VNet's region).
+        PlanType       = 'FlexConsumption'
         NodeVersion    = '22'
+        ImageStorage   = 'stedsimagestest1013'   # its identity gets Storage Blob Data Contributor here
+        # No function key (2026-12-03), as dev: APIM sends a token from its managed identity, the app
+        # checks it in code (api/src/apimAuth.js) and the routes run as authLevel anonymous.
+        TokenAuth      = @{ AppId = '652e20e5-6a5a-46c6-a42a-67076fcce01e' }   # EDS-Package-API
+        # Download links through APIM (signed, 60 s, once), as dev. Set by -Parts apim.
+        LinkSettings = [ordered]@{
+            BLOB_EXPORT_CONTAINER      = 'history-exports'
+            BLOB_LINK_BASE_URL         = 'https://apim-eds-dev.azure-api.net/eds-test'
+            BLOB_LINK_IMAGE_SECONDS    = '900'
+            BLOB_LINK_DOWNLOAD_SECONDS = '60'
+        }
         Settings = [ordered]@{
             SQL_SERVER            = 'sql-eds-test1.database.windows.net'
             SQL_DATABASE          = 'eds-db-test'
@@ -63,9 +91,18 @@
         DisplayName       = 'EDS Data API (test)'
         ServiceUrl        = 'https://func-eds-test.azurewebsites.net/api'
         UrlNamedValue     = 'func-eds-test-url'
-        KeyNamedValue     = 'func-eds-test-key'
-        ManageNamedValues = $true                    # set from func-eds-test's host key on every deploy
+        KeyNamedValue     = 'func-eds-test-key'          # unused while FunctionApp.TokenAuth is set
+        ManageNamedValues = $true                    # URL (and, without TokenAuth, the host key) set on every deploy
         RateLimitPrefix   = 'test-'                  # own rate-limit counter, separate from dev's
+        # Signed-link file operations served by APIM itself, as dev (deploy/lib/apim.ps1).
+        BlobOperations = @(
+            @{ Id = 'test-file-image';          Kind = 'images';          Container = 'history-images';  DisplayName = 'Image (signed link)';          Download = $false; OneTime = $false }
+            @{ Id = 'test-file-image-download'; Kind = 'image-downloads'; Container = 'history-images';  DisplayName = 'Image download (signed link)'; Download = $true;  OneTime = $true }
+            @{ Id = 'test-file-export';         Kind = 'exports';         Container = 'history-exports'; DisplayName = 'CSV file (signed link)';       Download = $true;  OneTime = $true }
+        )
+        BlobAccountUrl    = 'https://stedsimagestest1013.blob.core.windows.net'
+        LinkKeyNamedValue = 'test-link-key'          # secret; same value as func-eds-test's BLOB_LINK_KEY
+        LinkMaxSeconds    = 3600
     }
 
     # What setup-test.ps1 copies from dev.
@@ -88,8 +125,12 @@
         Replace = [ordered]@{
             # Function API behind APIM
             'https://apim-eds-dev.azure-api.net/eds/' = 'https://apim-eds-dev.azure-api.net/eds-test/'
-            # SharePoint: Reception site -> Test-Reception site, and its Documents library
-            'https://smartosc0.sharepoint.com/sites/Teamresponsibleforreceivingexpressshipments' = 'https://smartosc0.sharepoint.com/sites/Test-Reception'
+            # Since 2026-11-30 the flows build the URL from the base URL variable plus a fixed /eds/
+            "(cr1d7_EDSAPIBaseURL)')}/eds/" = "(cr1d7_EDSAPIBaseURL)')}/eds-test/"
+            # SharePoint: Reception site -> Test-Reception site, and its Documents library.
+            # The site path alone: the app (cmpMatchPanel) holds the host and the path in
+            # separate strings, so the full URL would not match there.
+            '/sites/Teamresponsibleforreceivingexpressshipments' = '/sites/Test-Reception'
             'f22c3b9e-916b-450c-9494-8645d34e6e92' = '27932a89-aa7b-4239-a408-acd17a1f3b94'
             # Teams: Notification / RnD -> Test-Notification / channel notification
             'ed66985f-fd47-43fe-aaa2-dc487369ac73' = 'c245a31d-364e-4c29-b981-7ef378afd058'
@@ -100,13 +141,24 @@
             # Not mapped, stays shared with dev: the EDSProcessLabel2 site (PackageSlipLog,
             # EmployeeList, UnknownImage, UploadedImage); the current app barely uses it.
         }
-        # Environment variable values for EDS-test. A variable not listed keeps the value
-        # it has in dev's solution, i.e. the dev SharePoint lists, Teams channel and Planner
-        # plan. Add the test values here once test has its own.
+        # Environment variable values for EDS-test. A variable not listed gets dev's current
+        # value with Replace applied (lib/powerplatform.ps1), so the Reception site/library,
+        # Planner and Notification Teams IDs become test's; anything Replace does not know
+        # (e.g. the Reception Teams channel) stays dev's. List a variable here to override.
         EnvironmentVariables = [ordered]@{
             cr1d7_SharepointSite = 'https://smartosc0.sharepoint.com/sites/EDSProcessLabel2'   # TODO: test site
+            # Added in dev on 2026-11-30 (the app uses them): Reception site and its Documents
+            # library -> Test-Reception, as in Replace above.
+            cr1d7_EDSTestSite    = 'https://smartosc0.sharepoint.com/sites/Test-Reception'
+            cr1d7_EDSTestLibrary = '27932a89-aa7b-4239-a408-acd17a1f3b94'
         }
-        # Connection IDs in EDS-test, only for connection references that have no connection there yet.
-        ConnectionIds = @{}
+        # Connection IDs in EDS-test (anhndt's connections). Needed when the solution is
+        # installed fresh; on an upgrade the existing connection references keep theirs.
+        ConnectionIds = @{
+            cr1d7_sharedexcelonlinebusiness_8d0a4 = 'shared-excelonlinebu-0a916d41-4715-452a-bc6a-ad0b84f99ae3'
+            cr1d7_sharedplanner_bc1dd             = 'shared-planner-413ed5ab-f01f-4d32-b19b-9a794f14775b'
+            cr1d7_sharedsharepointonline_a7051    = 'shared-sharepointonl-51767cac-bab7-40e6-bfe9-7b40725262f0'
+            cr1d7_sharedteams_76c77               = 'shared-teams-43a39f62-a18d-4ff5-aa23-aea9c90630b2'
+        }
     }
 }

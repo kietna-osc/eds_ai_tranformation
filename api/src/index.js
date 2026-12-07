@@ -5,14 +5,26 @@ const blobImages = require('./blobImages');
 const historyCsv = require('./historyCsv');
 const historySearch = require('./historySearch');
 const plannerSync = require('./plannerSync');
+const apimAuth = require('./apimAuth');
 
 const HISTORY_SEARCH_MAX_ROWS = 100000;
 const employeeCsv = require('./employeeCsv');
 const employeeSearch = require('./employeeSearch');
 
-/* Every route is authLevel 'function' and the app additionally restricts inbound
-   traffic to the APIM gateway IP, so these handlers are never reached directly.
-   Caller identity (JWT, tenant, app role) is validated by the APIM global policy. */
+/* How APIM gets in (app settings, set by deploy/lib/api.ps1 from FunctionApp.TokenAuth):
+   - FUNC_AUTH_LEVEL unset / 'function': every route needs the function host key, which APIM adds.
+   - FUNC_AUTH_LEVEL 'anonymous': no key. Every route instead needs the Entra token APIM gets
+     with its managed identity, checked by apimAuth.js (APIM_TOKEN_* settings).
+   The token check also runs, on top of the key, whenever APIM_TOKEN_APP_ID is set: that is the
+   step in between when an environment is switched. The app accepts traffic only from the APIM
+   gateway IP. Caller identity (JWT, tenant, app role) is validated by the APIM policy.
+   GET /api/health is always anonymous and unchecked.
+   Every route is registered through route() below, which puts the check in front of its handler. */
+const AUTH_LEVEL = process.env.FUNC_AUTH_LEVEL === 'anonymous' ? 'anonymous' : 'function';
+const TOKEN_CHECK = apimAuth.enabled();
+const route = (name, options) => app.http(name, TOKEN_CHECK && name !== 'health'
+  ? { ...options, handler: apimAuth.guard(options.handler) }
+  : options);
 
 /* dbo.history schema:
    image_url NVARCHAR(MAX): blob URL of the image in Blob Storage (see blobImages.js);
@@ -169,9 +181,9 @@ async function historyMatching(f, maxRows, context, label) {
   return { all, matched: historySearch.applyRowFilters(all, f) };
 }
 
-app.http('historyList', {
+route('historyList', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history',
   handler: handler('historyList', async (request, context) => {
     const q = request.query;
@@ -236,9 +248,9 @@ const EXPORT_MAX_ROWS = 100000;
 /* ------------------------------------------- GET /api/history/export
    CSV of the rows the History screen shows for the same filters (same parameters as
    GET /api/history, without paging), stored in Blob Storage; returns a short-lived link. */
-app.http('historyExport', {
+route('historyExport', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/export',
   handler: handler('historyExport', async (request, context) => {
     if (!blobImages.enabled()) return json(503, { error: 'download is not configured (BLOB_ACCOUNT_URL)' });
@@ -263,9 +275,9 @@ app.http('historyExport', {
 /* ------------------------------------------------ POST /api/history
    Called at the end of the Power Automate flow to append a package.
    Returns history_id so the flow can link the Planner task to it. */
-app.http('historyInsert', {
+route('historyInsert', {
   methods: ['POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history',
   handler: handler('historyInsert', async (request, context) => {
     const b = await request.json().catch(() => ({}));
@@ -328,9 +340,9 @@ app.http('historyInsert', {
    image_blob_path / preview_blob_path.
    Only registered when BLOB_ACCOUNT_URL is set (see blobImages.js). */
 if (blobImages.enabled()) {
-  app.http('imageUpload', {
+  route('imageUpload', {
     methods: ['POST'],
-    authLevel: 'function',
+    authLevel: AUTH_LEVEL,
     route: 'images',
     handler: handler('imageUpload', async (request, context) => {
       const b = await request.json().catch(() => ({}));
@@ -353,9 +365,9 @@ async function historyImageUrl(historyId, context) {
    bytes, original }. The original bytes when they are a browser format of at most
    FULL_IMAGE_MAX_BYTES, otherwise a JPEG that fits (see blobImages.fullImage).
    404 when the row does not exist or its image is not in Blob Storage. */
-app.http('historyImage', {
+route('historyImage', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/{id}/image',
   handler: handler('historyImage', async (request, context) => {
     const historyId = intOrNull(request.params.id);
@@ -377,9 +389,9 @@ app.http('historyImage', {
    Asked for on each click of the image viewer's download button. The link lives
    BLOB_LINK_DOWNLOAD_SECONDS (60) and, as a signed APIM link, works once.
    404 when the row does not exist or its image is not in Blob Storage. */
-app.http('historyImageDownload', {
+route('historyImageDownload', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/{id}/image/download-link',
   handler: handler('historyImageDownload', async (request, context) => {
     const historyId = intOrNull(request.params.id);
@@ -400,9 +412,9 @@ app.http('historyImageDownload', {
    Links the Planner task created by the flow back to a package registered without
    one, which is what makes the completion lookup in sp_set_delivered possible. A
    package that already has a task is never relinked (404). */
-app.http('historySetPlannerTask', {
+route('historySetPlannerTask', {
   methods: ['PATCH'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/{id}/planner-task',
   handler: handler('historySetPlannerTask', async (request, context) => {
     const historyId = intOrNull(request.params.id);
@@ -424,9 +436,9 @@ app.http('historySetPlannerTask', {
    Called by the "When a task is completed" Planner flow. Adds a Delivered version of
    the package. Idempotent: when the package is already Delivered nothing is added, so
    a duplicate trigger is harmless. */
-app.http('historySetDelivered', {
+route('historySetDelivered', {
   methods: ['POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/delivered',
   handler: handler('historySetDelivered', async (request, context) => {
     const b = await request.json().catch(() => ({}));
@@ -452,9 +464,9 @@ app.http('historySetDelivered', {
    Request checks and the safety rules are described in plannerSync.js.
    200 { checked, reverted, delivered, duplicates }
    409 when more rows than max_revert would be reverted (nothing is changed). */
-app.http('historyPlannerSync', {
+route('historyPlannerSync', {
   methods: ['POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'history/planner-sync',
   handler: handler('historyPlannerSync', async (request, context) => {
     const body = await request.json().catch(() => null);
@@ -501,9 +513,9 @@ async function employeesMatching(f, context, label) {
   return { all, matched: employeeSearch.sortRows(employeeSearch.applyFilters(all, f), f) };
 }
 
-app.http('employeeList', {
+route('employeeList', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees',
   handler: handler('employeeList', async (request, context) => {
     const q = request.query;
@@ -527,9 +539,9 @@ app.http('employeeList', {
    file has the same rows as the list. Columns are the import file's four: 社員番号, 社員氏名,
    メール, 部署 (no 登録日時 / 更新日時), so the file can be edited and imported again.
    Stored in Blob Storage; returns a short-lived link. */
-app.http('employeeExport', {
+route('employeeExport', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/export',
   handler: handler('employeeExport', async (request, context) => {
     if (!blobImages.enabled()) return json(503, { error: 'download is not configured (BLOB_ACCOUNT_URL)' });
@@ -549,9 +561,9 @@ app.http('employeeExport', {
   }),
 });
 
-app.http('employeeImport', {
+route('employeeImport', {
   methods: ['POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/import',
   /* Body: { csv_base64 | csv, file_name?, tz_offset? }. Every response has the same shape
      (employeeCsv.js header): status / title / message are what the app popup shows.
@@ -633,9 +645,9 @@ app.http('employeeImport', {
 /* ------------------------------------- GET /api/employees/match
    OCR name -> ranked candidate recipients. `name` must already be normalised
    (NFKC, katakana -> hiragana, whitespace stripped) by the caller. */
-app.http('employeeMatch', {
+route('employeeMatch', {
   methods: ['GET'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/match',
   handler: handler('employeeMatch', async (request, context) => {
     const q = request.query;
@@ -655,9 +667,9 @@ app.http('employeeMatch', {
    OCR receiver fuzzy match. Roster is loaded from dbo.employee (active).
    Candidates keep the Office Script shape: employee_id, name, department,
    email, name_score, department_score, score. */
-app.http('fuzzySearch', {
+route('fuzzySearch', {
   methods: ['GET', 'POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/fuzzy-search',
   handler: handler('fuzzySearch', async (request, context) => {
     const q = request.query;
@@ -686,9 +698,9 @@ app.http('fuzzySearch', {
 
 /* ----------------------------------------- POST /api/employees
    Inserts a new employee into dbo.employee. */
-app.http('employeeInsert', {
+route('employeeInsert', {
   methods: ['POST'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees',
   handler: handler('employeeInsert', async (request, context) => {
     const b = await request.json().catch(() => ({}));
@@ -749,9 +761,9 @@ async function emailUsedByOther(email, employeeId, context) {
 /* ------------------------------------------ PATCH /api/employees/{id}
    Updates full_name, department_name, and email. employee_id is not changed.
    409 when another employee already uses the email. */
-app.http('employeeUpdate', {
+route('employeeUpdate', {
   methods: ['PATCH'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/{id}',
   handler: handler('employeeUpdate', async (request, context) => {
     const employeeId = strOrNull(request.params.id, 50);
@@ -782,9 +794,9 @@ app.http('employeeUpdate', {
 
 /* --------------------------------------- DELETE /api/employees/{id}
    Removes the employee row. History rows keep their employee_id snapshot. */
-app.http('employeeDelete', {
+route('employeeDelete', {
   methods: ['DELETE'],
-  authLevel: 'function',
+  authLevel: AUTH_LEVEL,
   route: 'employees/{id}',
   handler: handler('employeeDelete', async (request, context) => {
     const employeeId = strOrNull(request.params.id, 50);
@@ -805,7 +817,7 @@ app.http('employeeDelete', {
 /* --------------------------------------------------- GET /api/health
    Anonymous and does not touch SQL, so it can be probed without waking the
    database or holding a token. */
-app.http('health', {
+route('health', {
   methods: ['GET'],
   authLevel: 'anonymous',
   route: 'health',

@@ -5,8 +5,42 @@
     ResourceGroup  = 'rg-kietna-1422'
     Location       = 'centralus'
 
+    # SQL accepts func-eds-dev only through this VNet (service endpoint + VNet rule on
+    # sql-eds-dev1); no "Allow Azure services", no IP rules. Made by setup-dev-vnet.ps1.
+    Network = @{
+        VNet         = 'vnet-eds-dev'
+        AddressSpace = '10.61.0.0/16'
+        # Flex Consumption VNet integration: delegated to Microsoft.App/environments.
+        # defaultOutboundAccess on, so the app still reaches Entra, storage and the AI services.
+        FuncSubnet   = @{ Name = 'snet-func'; Prefix = '10.61.1.0/24' }
+        # Image storage (setup-dev-blob.ps1): func-eds-dev reaches stedsimages1008 through this
+        # private endpoint. The DNS zone is shared with net (one zone, linked to both VNets).
+        PeSubnet        = @{ Name = 'snet-pe'; Prefix = '10.61.2.0/24' }
+        DnsZone         = 'privatelink.blob.core.windows.net'
+        PrivateEndpoint = 'pe-stedsimages1008-blob'
+    }
+
+    # Only the download path: APIM reads the blobs for the signed links (its public IPs).
+    # The Function App comes in through the private endpoint, which the perimeter does not filter.
+    Perimeter = @{
+        Name         = 'nsp-eds-dev'
+        Profile      = 'profile-eds-dev'
+        Association  = 'assoc-stedsimages1008'
+        InboundRule  = 'allow-apim'
+        LogWorkspace = 'log-eds-dev'
+    }
+
     FunctionApp = @{
-        Name = 'func-eds-dev'
+        Name           = 'func-eds-dev'
+        PlanType       = 'FlexConsumption'   # Linux Consumption cannot join a VNet (moved 2026-11-30)
+        NodeVersion    = '22'
+        RuntimeStorage = 'stedsdev31963'     # the Functions host's own storage and deployment packages
+        ImageStorage   = 'stedsimages1008'   # its identity gets Storage Blob Data Contributor here
+        # No function key (2026-12-03): APIM sends a token from its managed identity, the app checks
+        # it in code (api/src/apimAuth.js) and the routes run as authLevel anonymous.
+        # Audience: EDS-Package-API, the registration the callers' tokens are for too. Those are
+        # still refused by the app: only tokens issued to APIM's identity pass.
+        TokenAuth      = @{ AppId = '652e20e5-6a5a-46c6-a42a-67076fcce01e' }   # EDS-Package-API
         # Download links go through APIM (signed, 60 s, once) instead of SAS links. Set by
         # -Parts apim after the file operations below exist. The signing key, BLOB_LINK_KEY,
         # is made there too and is not kept here.
@@ -34,7 +68,7 @@
         DisplayName       = 'EDS Data API'
         ServiceUrl        = 'https://apim-eds-dev.azure-api.net/eds'   # as live; the policy sets the real backend
         UrlNamedValue     = 'func-eds-url'
-        KeyNamedValue     = 'func-eds-key'
+        KeyNamedValue     = 'func-eds-key'   # unused while FunctionApp.TokenAuth is set
         ManageNamedValues = $false   # dev's named values already exist and are left alone
         RateLimitPrefix   = ''
         # Signed-link file operations, served by APIM itself (managed identity), not by the

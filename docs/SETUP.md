@@ -60,7 +60,7 @@ The function signs in to SQL with its system-assigned managed identity. There is
 
 ## 3. APIM
 
-Import `apim/eds-data-api.openapi.json` and apply `apim/eds-data-api.policy.xml` to the data API. The policy needs these named values: `tenant-id`, `api-audience`, `data-app-role`, `func-eds-url` and `func-eds-key`.
+Import `apim/eds-data-api.openapi.json` and apply `apim/eds-data-api.policy.xml` to the data API. The policy needs these named values: `tenant-id`, `api-audience`, `data-app-role`, `func-eds-url` and `func-eds-key`. With `FunctionApp.TokenAuth` set (dev and test since 2026-12-03), `func-eds-key` is not needed: APIM signs in to the Function App with its managed identity instead (see `deploy/README.md`, "No function key (dev, test)").
 
 ## 4. Power Automate solution `EDSPADelivery`
 

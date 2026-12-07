@@ -8,6 +8,8 @@ Deploy dev and test from your own machine. Run them in Windows PowerShell from t
 | `deploy-test.ps1` | Deploys the working tree to test: `sql`, `api`, `apim`, `powerplatform` |
 | `deploy-dev.ps1` | Deploys the working tree to dev: `sql`, `api`, `apim` |
 | `update-dev-flow.ps1`, `build-dev-app.ps1` | History images as bytes and one-time downloads in dev's flow and app. See [History images and downloads (dev)](#history-images-and-downloads-dev). |
+| `setup-vnet.ps1 -Environment dev\|test` | Moves the Function App to Flex Consumption in the environment's VNet, so its SQL accepts it only through the VNet. See [Dev SQL network](#dev-sql-network). |
+| `setup-private-blob.ps1 -Environment dev\|test` | Closes the environment's image storage like net's: private endpoint, network perimeter, no public access. See [Dev SQL network](#dev-sql-network). |
 | `config.dev.ps1`, `config.test.ps1` | All names, URLs and values for each environment. The scripts hardcode none of them. |
 | `setup-net.ps1`, `deploy-net.ps1`, `setup-net-flows.ps1`, `build-net-app.ps1`, `config.net.ps1` | The network-isolated copy of dev. See [Net](#net-network-isolated-copy-of-dev). |
 
@@ -28,13 +30,41 @@ Every script shows what it will change and asks before it starts. Pass `-Yes` to
 
 | | Dev | Test |
 |---|---|---|
-| Function App | `func-eds-dev` (Linux Consumption, Central US) | `func-eds-test` (Linux Consumption, **East US**) |
-| SQL | `sql-eds-dev1` / `eds-db` | `sql-eds-test1` / `eds-db-test` |
-| Image storage | `stedsimages1008` | `stedsimagestest1013` |
+| Function App | `func-eds-dev` (Flex Consumption, Central US, VNet `vnet-eds-dev`) | `func-eds-test` (Flex Consumption, Central US, VNet `vnet-eds-test`) |
+| SQL | `sql-eds-dev1` / `eds-db` (VNet rule only) | `sql-eds-test1` / `eds-db-test` (VNet rule only) |
+| Image storage | `stedsimages1008` (private endpoint + perimeter `nsp-eds-dev`) | `stedsimagestest1013` (private endpoint + perimeter `nsp-eds-test`) |
 | APIM API | `eds-data-api`, path `/eds` | `eds-data-api-test`, path `/eds-test` |
+| APIM to Function App | APIM's managed identity, no key | APIM's managed identity, no key |
 | Power Platform | smartosc.com (default) | EDS-test |
 
 Both environments use resource group `rg-kietna-1422` and APIM instance `apim-eds-dev`.
+
+### No function key (dev, test)
+
+Since 2026-12-03 APIM reaches `func-eds-dev` and `func-eds-test` without a function key (`FunctionApp.TokenAuth` in `config.dev.ps1` and `config.test.ps1`):
+
+- **APIM:** the `/eds` policy gets an Entra token with APIM's system-assigned managed identity (`<authentication-managed-identity resource="api://652e20e5-…">`, audience `EDS-Package-API`) instead of sending `x-functions-key`. `deploy/lib/apim.ps1` makes that swap (also for `/eds-test`); net keeps the key.
+- **Function App:** the routes are `authLevel: anonymous` (`FUNC_AUTH_LEVEL=anonymous`), and `api/src/apimAuth.js` checks every request except `GET /api/health`. It checks the signature against the tenant's signing keys, then the tenant, issuer, audience (`APIM_TOKEN_AUDIENCE`), caller (`APIM_TOKEN_APP_ID`, APIM's identity) and lifetime. Anything else gets 401. Callers' own tokens for `EDS-Package-API` are refused, because they come from another app. If the settings are missing, every request is refused.
+- **Settings:** `deploy-dev.ps1 / deploy-test.ps1 -Parts api` sets the four app settings before deploying the code; `-Parts apim` deploys the policy. The access restriction (APIM's IP only) stays.
+- **Why in code:** App Service Authentication would need a dedicated app registration, which the deploy account can't create, and its support on Flex Consumption is unclear. The code check works on any plan and is covered by `api/test/apimAuth.test.js`.
+
+To switch another environment without an outage, do it in steps: (1) a policy that sends the token **and** the key, (2) `Deploy-Api $cfg $zip -KeepKey`, which checks the token while still requiring the key, (3) `Set-FunctionTokenAuth $cfg`, which drops the key, (4) `-Parts apim`, (5) delete the key's named value.
+
+### Dev SQL network
+
+The same applies to test since 2026-11-30, with test's names (`vnet-eds-test` 10.62.0.0/16, `sql-eds-test1`, `stedsimagestest1013`, `pe-stedsimagestest1013-blob`, `nsp-eds-test`, `log-eds-test`). Both scripts take `-Environment dev|test`.
+
+Since 2026-11-30 `sql-eds-dev1` has no firewall rules at all: no "Allow Azure services" and no IP rules. Its only rule is the VNet rule `allow-vnet-eds-dev-snet-func`. `func-eds-dev` reaches it from `snet-func` through the `Microsoft.Sql` service endpoint. Linux Consumption can't join a VNet, so `setup-vnet.ps1` deleted the app and created it again on Flex Consumption, with the same name, settings, database permissions and APIM key. For test it also moved `func-eds-test` from East US to Central US, since a SQL service endpoint only works in the VNet's region. `func-eds-blob-dev` was deleted. `func-eds-testguide` (database `eds-db-testguide`) is not in the VNet and can no longer reach SQL.
+
+- **Deploy scripts:** a script that runs SQL (`-Parts sql`, `-SqlFile`) adds a rule for your IP, `deploy-<windows user>`, when it is blocked. Remove it afterwards with `.\deploy\setup-vnet.ps1 -Environment <dev|test> -LockSql`, which removes every IP rule.
+- **Query editor / SSMS:** add a rule for your IP in the portal, and remove it when you are done.
+
+Since the same day the image storage `stedsimages1008` is closed like net's (`setup-private-blob.ps1`). Its public network access is `SecuredByPerimeter`, and only two paths reach it:
+
+- **`func-eds-dev`:** through the private endpoint `pe-stedsimages1008-blob` in `snet-pe`, for uploads, previews, full images and CSV files. The private DNS zone `privatelink.blob.core.windows.net` is shared by dev, test and net, and linked to all three VNets.
+- **APIM:** for the signed file links, through perimeter `nsp-eds-dev` (inbound rule `allow-apim`, access logs in `log-eds-dev`).
+
+Everything else gets 403, even with valid credentials. That includes the portal's blob browser, Storage Explorer, `az storage blob ...`, `setup-net.ps1`'s image copy from dev and `setup-test.ps1`'s. For a one-off job from your machine, set the association back to Learning (or add your IP to the perimeter profile), then run `.\deploy\setup-private-blob.ps1 -Environment <dev|test> -EnforcePerimeter` again.
 
 ## SQL scripts
 
@@ -84,6 +114,7 @@ People edit the app and flows in dev, so dev is the source. Nothing is deployed 
    - Planner *EDS-Planner* → *EDS-Planner-test*
 
    The flows and the app contain these IDs directly; they don't read environment variables. The EDSProcessLabel2 site (PackageSlipLog, EmployeeList, UnknownImage, UploadedImage) stays shared with dev.
+   The app calls `EDS-APIManagement1` and `EDS-EmployeeImport` through links made before those flows were in the solution, which only work in dev (in test: `FlowNotFound`). The script links them to the solution's flows, in the app and in its solution metadata.
 3. Raises the version above the one installed in EDS-test.
 4. Imports it into EDS-test, using that environment's connections and the environment variable values in `config.test.ps1`.
 
@@ -100,7 +131,7 @@ The exported solution contains the flows' client secret. It is written to `deplo
 
 - **The test database:** `eds-db-test` is a free-offer database configured like dev's `eds-db` (serverless Gen5, 0.5–2 vCores, 32 GB, pauses after 60 idle minutes). It gets 100,000 vCore-seconds a month and pauses, without charge, when they run out. SqlPackage fills it with dev's schema and data, but only while it has no tables, so a re-run never overwrites test data. To start over from dev's current data, use `-RecopyDatabase`.
 - **SqlPackage fails during Publish:** the database is left partly filled. Re-run with `-RecopyDatabase` after fixing the cause.
-- **Why `func-eds-test` is in East US:** Azure does not let this subscription create App Service plans in Central US ("not allowed to create or update the serverfarm"). A new app on dev's existing Central US plan could not be configured either. In East US, Azure created `EastUSLinuxDynamicPlan`, which is also where `apim-eds-dev` runs. The app's storage and database stay in Central US.
+- **`func-eds-test` region:** it ran in East US on Linux Consumption until 2026-11-30, because Azure did not let this subscription create Consumption plans in Central US. Flex Consumption apps can be created there, so it now runs in Central US with its storage, database and VNet.
 - **The SQL firewall blocks you:** the scripts add a rule named `deploy-<your Windows user>` for your current IP automatically.
 
 ## Net: network-isolated copy of dev

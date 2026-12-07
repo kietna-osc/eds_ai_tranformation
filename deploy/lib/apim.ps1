@@ -1,6 +1,7 @@
 # APIM: one API per environment on the shared apim-eds-dev instance.
 # The OpenAPI file and policy in apim/ are shared; the policy is adjusted per
-# environment so each API reaches its own Function App with its own key.
+# environment so each API reaches its own Function App, with its own key or, where
+# FunctionApp.TokenAuth is set, with APIM's managed identity instead of a key.
 
 $ApimApiVersion = '2022-08-01'
 
@@ -26,7 +27,13 @@ function Get-ApimPolicy($Cfg) {
     $a = $Cfg.Apim
     $swaps = [ordered]@{}
     if ($a.UrlNamedValue -ne 'func-eds-url') { $swaps['{{func-eds-url}}'] = "{{$($a.UrlNamedValue)}}" }
-    if ($a.KeyNamedValue -ne 'func-eds-key') { $swaps['{{func-eds-key}}'] = "{{$($a.KeyNamedValue)}}" }
+    if ($Cfg.FunctionApp.TokenAuth) {
+        # No key: APIM sends a token from its managed identity; the Function App checks it (api/src/apimAuth.js).
+        $re = '(?s)<set-header name="x-functions-key".*?</set-header>'
+        if ($xml -notmatch $re) { throw "apim/eds-data-api.policy.xml no longer sets x-functions-key; update deploy/lib/apim.ps1" }
+        $xml = [regex]::Replace($xml, $re, "<authentication-managed-identity resource=`"api://$(Get-FunctionAuthAppId $Cfg)`" />")
+    }
+    elseif ($a.KeyNamedValue -ne 'func-eds-key') { $swaps['{{func-eds-key}}'] = "{{$($a.KeyNamedValue)}}" }
     # Rate-limit counters are keyed by the caller's token across the whole instance;
     # a prefix gives this API its own counter.
     if ($a.RateLimitPrefix) { $swaps['counter-key="@('] = "counter-key=`"@(`"$($a.RateLimitPrefix)`" + " }
@@ -204,11 +211,13 @@ function Deploy-Apim($Cfg) {
     Write-Step "Deploy APIM API $($a.ApiId) (path /$($a.Path)) on $($a.Name)"
 
     if ($a.ManageNamedValues) {
-        $fa = "$(Get-ResourceGroupPath $Cfg)/providers/Microsoft.Web/sites/$($Cfg.FunctionApp.Name)"
-        $key = (Invoke-Arm POST "$fa/host/default/listkeys?api-version=2022-03-01").functionKeys.default
-        if (-not $key) { throw "Could not read the default host key of $($Cfg.FunctionApp.Name)" }
         Set-ApimNamedValue $Cfg $a.UrlNamedValue "https://$($Cfg.FunctionApp.Name).azurewebsites.net/api" $false
-        Set-ApimNamedValue $Cfg $a.KeyNamedValue $key $true
+        if (-not $Cfg.FunctionApp.TokenAuth) {   # with TokenAuth the policy uses no key
+            $fa = "$(Get-ResourceGroupPath $Cfg)/providers/Microsoft.Web/sites/$($Cfg.FunctionApp.Name)"
+            $key = (Invoke-Arm POST "$fa/host/default/listkeys?api-version=2022-03-01").functionKeys.default
+            if (-not $key) { throw "Could not read the default host key of $($Cfg.FunctionApp.Name)" }
+            Set-ApimNamedValue $Cfg $a.KeyNamedValue $key $true
+        }
     }
 
     # Imported through ARM, not `az apim api import`: az reads the file in the Windows
