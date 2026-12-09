@@ -78,7 +78,9 @@ const fakes = {
   '@azure/functions': { app: { http: (name, o) => { handlers[name] = o.handler; } } },
   [src('db.js')]: { exec, sql, isRetryable: (e) => Boolean(e.retryable) },
   [src('blobImages.js')]: {
-    enabled: () => true,
+    // data.blobDisabled: as if BLOB_ACCOUNT_URL were not set (read per call, so not at load).
+    enabled: () => !data.blobDisabled,
+    imageUrlFor: (p) => `https://blob/history-images/${p}`,
     imageLinks: async () => ({}),
     // Fake blob images: image_url "blob:<name>" is in Blob Storage; "blob:broken" fails to read.
     pathFromImageUrl: (u) => (typeof u === 'string' && u.startsWith('blob:') ? u.slice(5) : null),
