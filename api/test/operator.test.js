@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { calls, post } = require('./harness');
 
 const PACKAGE = {
-  slip_no: 'SL-0001', image_url: 'https://blob/a.jpg', employee_id: 'E001',
+  slip_no: 'SL-0001', image_blob_path: '2026/10/a.jpg', employee_id: 'E001',
   recipient_name: '山田 太郎', recipient_department_name: 'DX推進部',
   status: 'Notified', data_type: 'Identified', notified_at: '2026-10-16T01:00:00Z',
 };

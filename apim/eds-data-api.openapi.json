@@ -164,14 +164,15 @@
                 "type": "object",
                 "required": [
                   "slip_no",
-                  "image_url"
+                  "image_blob_path"
                 ],
                 "properties": {
                   "slip_no": {
                     "type": "string"
                   },
-                  "image_url": {
-                    "type": "string"
+                  "image_blob_path": {
+                    "type": "string",
+                    "description": "Blob path returned by POST /images. dbo.history.image_url stores its blob URL. An image_url in the body is ignored: there is no fallback to a SharePoint URL. 503 when Blob Storage is not configured."
                   },
                   "sender_name": {
                     "type": "string"
@@ -263,7 +264,7 @@
               },
               "example": {
                 "slip_no": "1989-2173-2192",
-                "image_url": "data:image/jpeg;base64,...",
+                "image_blob_path": "2026/09/3f2b6c1e-8a4d-4b7e-9c1a-2d5e6f7a8b9c.jpg",
                 "sender_name": "山田 花子",
                 "sender_content": "契約書類",
                 "sender_address": "東京都千代田区丸の内1-1-1",

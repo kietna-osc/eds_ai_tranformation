@@ -283,11 +283,12 @@ route('historyInsert', {
     const b = await request.json().catch(() => ({}));
     const employeeId = strOrNull(String(b.employee_id ?? '').trim(), 50);
     const slipNo = strOrNull(b.slip_no, 100);
-    // image_blob_path (from POST /api/images) wins: image_url then stores its blob URL.
+    // The image must be in Blob Storage (POST /api/images): image_url is always its
+    // blob URL. A SharePoint image_url in the body is ignored, so no row falls back to it.
+    if (!blobImages.enabled()) return json(503, { error: 'images are not configured (BLOB_ACCOUNT_URL)' });
     const blobPath = strOrNull(b.image_blob_path, 500);
-    const imageUrl = blobPath && blobImages.enabled()
-      ? blobImages.imageUrlFor(blobPath)
-      : (b.image_url == null || b.image_url === '' ? null : String(b.image_url));
+    if (!blobPath) return json(400, { error: 'image_blob_path is required' });
+    const imageUrl = blobImages.imageUrlFor(blobPath);
     let dataType = strOrNull(b.data_type, 20);
     let status = strOrNull(b.status, 20);
     if (status === 'Identified' || status === 'Unknown') {
@@ -297,7 +298,6 @@ route('historyInsert', {
     if (!dataType) dataType = employeeId ? 'Identified' : 'Unknown';
     if (!status) status = 'Notified';
     if (!slipNo) return json(400, { error: 'slip_no is required' });
-    if (!imageUrl) return json(400, { error: 'image_url is required' });
     if (!DATA_TYPES.has(dataType)) {
       return json(400, { error: `data_type must be one of ${[...DATA_TYPES].join(', ')}` });
     }
