@@ -10,7 +10,7 @@
     1. While func-eds-dev is still the Consumption app: its app settings are saved to
        deploy/.out/dev-func-settings.json (git-ignored; holds secrets, deleted at the end)
        and its database permissions are copied to a holder user, func-eds-dev-grants.
-    2. Network: vnet-eds-dev with snet-func (Flex Consumption integration, Microsoft.Sql
+    2. Network: vnet-eds-dev with snet-func (Flex Consumption integration, Microsoft.Sql (+ Microsoft.CognitiveServices with FunctionApp.Ocr)
        service endpoint, default outbound access) and a VNet rule for it on sql-eds-dev1.
     3. func-eds-dev is deleted and created on Flex Consumption (Node 22, VNet integration,
        runtime storage stedsdev31963, the existing Application Insights).
@@ -107,10 +107,13 @@ if (@(Invoke-Az network vnet list -g $rg --query '[].name' -o tsv) -contains $ne
 if (@(Invoke-Az network vnet subnet list -g $rg --vnet-name $net.VNet --query '[].name' -o tsv) -contains $net.FuncSubnet.Name) {
     Write-Note "$($net.FuncSubnet.Name) exists"
 } else {
+    # Microsoft.Sql for the SQL VNet rule; Microsoft.CognitiveServices too when the app calls Document
+    # Intelligence for OCR (FunctionApp.Ocr; Set-OcrAccess adds it to an existing subnet).
+    $endpoints = @('Microsoft.Sql') + @(if ($fa.Ocr) { 'Microsoft.CognitiveServices' })
     Invoke-Az network vnet subnet create -g $rg --vnet-name $net.VNet -n $net.FuncSubnet.Name `
         --address-prefixes $net.FuncSubnet.Prefix --delegations Microsoft.App/environments `
-        --service-endpoints Microsoft.Sql --default-outbound-access true -o none
-    Write-Note "Created $($net.FuncSubnet.Name) (delegated to Microsoft.App/environments, Microsoft.Sql endpoint, default outbound)"
+        --service-endpoints $endpoints --default-outbound-access true -o none
+    Write-Note "Created $($net.FuncSubnet.Name) (delegated to Microsoft.App/environments, endpoints $($endpoints -join ', '), default outbound)"
 }
 if (@(Invoke-Az sql server vnet-rule list -g $rg -s $server --query '[].name' -o tsv) -contains $vnetRule) {
     Write-Note "VNet rule $vnetRule exists"

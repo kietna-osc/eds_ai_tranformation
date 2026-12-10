@@ -35,6 +35,7 @@ Every script shows what it will change and asks before it starts. Pass `-Yes` to
 | Image storage | `stedsimages1008` (private endpoint + perimeter `nsp-eds-dev`) | `stedsimagestest1013` (private endpoint + perimeter `nsp-eds-test`) |
 | APIM API | `eds-data-api`, path `/eds` | `eds-data-api-test`, path `/eds-test` |
 | APIM to Function App | APIM's managed identity, no key | APIM's managed identity, no key |
+| OCR (Document Intelligence) | `eds-adi-variant`, shared: virtual network rules for both `snet-func` subnets, no keys | same resource |
 | Power Platform | smartosc.com (default) | EDS-test |
 
 Both environments use resource group `rg-kietna-1422` and APIM instance `apim-eds-dev`.
@@ -49,6 +50,16 @@ Since 2026-12-03 APIM reaches `func-eds-dev` and `func-eds-test` without a funct
 - **Why in code:** App Service Authentication would need a dedicated app registration, which the deploy account can't create, and its support on Flex Consumption is unclear. The code check works on any plan and is covered by `api/test/apimAuth.test.js`.
 
 To switch another environment without an outage, do it in steps: (1) a policy that sends the token **and** the key, (2) `Deploy-Api $cfg $zip -KeepKey`, which checks the token while still requiring the key, (3) `Set-FunctionTokenAuth $cfg`, which drops the key, (4) `-Parts apim`, (5) delete the key's named value.
+
+### OCR and Document Intelligence (dev, test)
+
+Since 2026-12-07 the flow `EDS-ProcessLabel` in dev reads slips through `POST /eds/ocr/read-voted` (the line-variant vote, `api/src/ocrVariantVote.js`): the Function App calls Document Intelligence (prebuilt-read) itself. Test's backend has the same endpoint (`/eds-test/ocr/read-voted`), but test's flow still calls APIM's OCR API (`/ocr`, Document Intelligence `eds-adi`) until a solution with the new flow is promoted. Remove the OCR API, its named values `di-endpoint` / `ocr-gateway-url` and `eds-adi` only after that.
+
+- **Resource:** `eds-adi-variant` (Central US, S0), shared by `func-eds-dev` and `func-eds-test` (`FunctionApp.Ocr` in both configs). Each slip costs one call plus seven per handwritten line read with low confidence; at most 12 at a time per request (`VARIANT_DI_CONCURRENCY`), 60 s per request (`VARIANT_DEADLINE_MS`).
+- **Sign-in:** the Function App's managed identity (Cognitive Services User). Key authentication is off (`disableLocalAuth`), and `VARIANT_DI_KEY` must not be set.
+- **Network:** like the old `eds-adi` (which accepts only APIM's IP), the resource accepts one kind of source: the Function App subnets. `snet-func` of `vnet-eds-dev` and `vnet-eds-test` have the `Microsoft.CognitiveServices` service endpoint, and the resource has selected networks with a virtual network rule for each, no IP rules. Anything else gets 403 "A Virtual Network is configured for this resource", even with a valid role (checked 2026-12-10).
+- **Deploy:** `Deploy-Api` runs `Set-OcrAccess` (`deploy/lib/api.ps1`), which adds the service endpoint, the role, this environment's network rule (other environments' rules are kept), turns keys off and sets `VARIANT_DI_ENDPOINT`. It is idempotent, so `deploy-dev.ps1 -Parts api` / `deploy-test.ps1 -Parts api` and `setup-vnet.ps1` keep it in place.
+- **From your machine:** the experiment scripts (`experiments/variant_vote`, `ocr_kietna.py`, `tools/run-label-extract.ps1`) can no longer use `eds-adi-variant`: keys are off and your network is not allowed. Use another Document Intelligence resource for experiments, or add your IP for a while and sign in with `az login` (needs a role on the resource).
 
 ### Dev SQL network
 

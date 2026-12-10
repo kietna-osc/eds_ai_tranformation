@@ -13,7 +13,7 @@
     Network = @{
         VNet            = 'vnet-eds-test'
         AddressSpace    = '10.62.0.0/16'
-        FuncSubnet      = @{ Name = 'snet-func'; Prefix = '10.62.1.0/24' }   # Flex integration, Microsoft.Sql endpoint
+        FuncSubnet      = @{ Name = 'snet-func'; Prefix = '10.62.1.0/24' }   # Flex integration; Microsoft.Sql + Microsoft.CognitiveServices endpoints
         PeSubnet        = @{ Name = 'snet-pe';   Prefix = '10.62.2.0/24' }
         DnsZone         = 'privatelink.blob.core.windows.net'                 # shared with dev and net
         PrivateEndpoint = 'pe-stedsimagestest1013-blob'
@@ -37,6 +37,8 @@
         # No function key (2026-12-03), as dev: APIM sends a token from its managed identity, the app
         # checks it in code (api/src/apimAuth.js) and the routes run as authLevel anonymous.
         TokenAuth      = @{ AppId = '652e20e5-6a5a-46c6-a42a-67076fcce01e' }   # EDS-Package-API
+        # OCR (POST /ocr/read-voted): Document Intelligence shared with dev; see config.dev.ps1.
+        Ocr            = @{ DiAccount = 'eds-adi-variant' }
         # Download links through APIM (signed, 60 s, once), as dev. Set by -Parts apim.
         LinkSettings = [ordered]@{
             BLOB_EXPORT_CONTAINER      = 'history-exports'

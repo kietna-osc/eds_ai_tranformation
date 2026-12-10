@@ -41,6 +41,10 @@
         # Audience: EDS-Package-API, the registration the callers' tokens are for too. Those are
         # still refused by the app: only tokens issued to APIM's identity pass.
         TokenAuth      = @{ AppId = '652e20e5-6a5a-46c6-a42a-67076fcce01e' }   # EDS-Package-API
+        # OCR (POST /ocr/read-voted, line-variant vote): the app calls Document Intelligence itself with its
+        # managed identity. The resource accepts only the Function App subnets (Microsoft.CognitiveServices
+        # service endpoint + virtual network rule) and no keys. Shared with test. Set by Deploy-Api (Set-OcrAccess).
+        Ocr            = @{ DiAccount = 'eds-adi-variant' }
         # Download links go through APIM (signed, 60 s, once) instead of SAS links. Set by
         # -Parts apim after the file operations below exist. The signing key, BLOB_LINK_KEY,
         # is made there too and is not kept here.

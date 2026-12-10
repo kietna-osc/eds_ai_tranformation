@@ -36,6 +36,7 @@ function Deploy-Api($Cfg, [string]$Zip, [switch]$KeepKey) {
     # Settings first (restarts the app), then the code. The code turns the token check on
     # whenever FUNC_AUTH_LEVEL=anonymous, so the routes never run with neither key nor check.
     Set-FunctionTokenAuth $Cfg -KeepKey:$KeepKey
+    Set-OcrAccess $Cfg
     Write-Step "Deploy the package to $app"
     Invoke-Az functionapp deployment source config-zip -g $Cfg.ResourceGroup -n $app --src $Zip --timeout 600 -o none
 
@@ -108,4 +109,53 @@ function Set-FunctionTokenAuth($Cfg, [switch]$KeepKey) {
     if (-not $changed) { Write-Note "Token check settings on $fa are up to date"; return }
     Invoke-Arm PUT "$site/config/appsettings?api-version=2023-12-01" @{ properties = $settings } | Out-Null
     Write-Note "Set on ${fa}: $($changed -join ', ')"
+}
+
+# ---- OCR: the Function App's access to Document Intelligence (FunctionApp.Ocr) ----------------
+# POST /ocr/read-voted (api/src/ocrVariantVote.js) calls Document Intelligence itself, with the app's
+# managed identity. Like the AI services behind APIM, the resource accepts one source only: here the
+# Function App subnet (service endpoint Microsoft.CognitiveServices + a virtual network rule), and no
+# keys. Other environments' rules on a shared resource are kept. Idempotent; called by Deploy-Api.
+function Set-OcrAccess($Cfg) {
+    $ocr = $Cfg.FunctionApp.Ocr
+    if (-not $ocr) { return }
+    $fa = $Cfg.FunctionApp.Name; $net = $Cfg.Network; $rg = $Cfg.ResourceGroup
+    Write-Step "OCR: $fa -> Document Intelligence $($ocr.DiAccount)"
+
+    # 1. Service endpoint on the Function App subnet (keeps the others, e.g. Microsoft.Sql)
+    $subnetId = Get-AzValue network vnet subnet show -g $rg --vnet-name $net.VNet -n $net.FuncSubnet.Name --query id -o tsv
+    $endpoints = @(Invoke-Az network vnet subnet show --ids $subnetId --query 'serviceEndpoints[].service' -o tsv)
+    if ($endpoints -notcontains 'Microsoft.CognitiveServices') {
+        Invoke-Az network vnet subnet update --ids $subnetId --service-endpoints @($endpoints + 'Microsoft.CognitiveServices') -o none
+        Write-Note "Service endpoint Microsoft.CognitiveServices on $($net.VNet)/$($net.FuncSubnet.Name)"
+    }
+
+    # 2. Role for the app's identity
+    $di = "$(Get-ResourceGroupPath $Cfg)/providers/Microsoft.CognitiveServices/accounts/$($ocr.DiAccount)"
+    $principal = Get-AzValue functionapp identity show -g $rg -n $fa --query principalId -o tsv
+    Grant-Role $principal 'ServicePrincipal' 'Cognitive Services User' $di
+
+    # 3. Network: selected networks with this subnet (other rules kept), no keys
+    $p = (Invoke-Arm GET "${di}?api-version=2023-05-01").properties
+    $rules = @($p.networkAcls.virtualNetworkRules | Where-Object { $_ } | ForEach-Object { $_.id })
+    $hasRule = @($rules | Where-Object { $_ -ieq $subnetId }).Count -gt 0
+    if (-not $hasRule -or $p.networkAcls.defaultAction -ne 'Deny' -or -not $p.disableLocalAuth) {
+        $all = @($rules | Where-Object { $_ -ine $subnetId }) + $subnetId
+        Invoke-Arm PATCH "${di}?api-version=2023-05-01" @{ properties = @{
+            publicNetworkAccess = 'Enabled'
+            networkAcls = @{ defaultAction = 'Deny'; ipRules = @($p.networkAcls.ipRules | Where-Object { $_ })
+                virtualNetworkRules = @($all | ForEach-Object { @{ id = $_; ignoreMissingVnetServiceEndpoint = $false } }) }
+            disableLocalAuth = $true } } | Out-Null
+        Write-Note "$($ocr.DiAccount): selected networks ($($all.Count) virtual network rule(s)), key authentication off"
+    } else { Write-Note "$($ocr.DiAccount): network rule and key setting are up to date" }
+
+    # 4. Endpoint setting (no VARIANT_DI_KEY: the app signs in with its identity)
+    $endpoint = (Get-AzValue cognitiveservices account show -g $rg -n $ocr.DiAccount --query properties.endpoint -o tsv)
+    $site = "$(Get-ResourceGroupPath $Cfg)/providers/Microsoft.Web/sites/$fa"
+    $settings = (Invoke-Arm POST "$site/config/appsettings/list?api-version=2023-12-01").properties
+    $changed = @()
+    if ([string]$settings.VARIANT_DI_ENDPOINT -cne $endpoint) { $settings | Add-Member -NotePropertyName VARIANT_DI_ENDPOINT -NotePropertyValue $endpoint -Force; $changed += "VARIANT_DI_ENDPOINT=$endpoint" }
+    if ($settings.PSObject.Properties['VARIANT_DI_KEY']) { $settings.PSObject.Properties.Remove('VARIANT_DI_KEY'); $changed += 'VARIANT_DI_KEY removed' }
+    if ($changed) { Invoke-Arm PUT "$site/config/appsettings?api-version=2023-12-01" @{ properties = $settings } | Out-Null; Write-Note "Set on ${fa}: $($changed -join ', ')" }
+    else { Write-Note "VARIANT_DI_ENDPOINT on $fa is up to date" }
 }
