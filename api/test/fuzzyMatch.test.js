@@ -41,7 +41,7 @@ test('fuzzy: every exact full-name match is returned, ordered by department, sco
   assert.ok(r.candidates[1].department_score >= r.candidates[2].department_score);
 });
 
-test('fuzzy: OCR family name only matches by family name, score 60 + department × 0.3', () => {
+test('fuzzy: OCR family name only matches by family name, score 60 + department × (1 − nameWeight)', () => {
   const people = [
     row(21, '竹平 裕紀', '総務部'),
     row(22, '竹平　健', '経理部'),  // full-width space
@@ -53,6 +53,16 @@ test('fuzzy: OCR family name only matches by family name, score 60 + department 
   assert.deepEqual(ids(r), ['21', '22']);
   assert.equal(r.candidates[0].score, 90);  // 60 + 100 × 0.3
   assert.equal(r.candidates[1].score, 70);  // 60 + 33.33 × 0.3 (総務部 vs 経理部 share 部)
+});
+
+test('fuzzy: family-name department weight follows nameWeight', () => {
+  const people = [row(21, '竹平 裕紀', '総務部'), row(22, '竹平　健', '経理部')];
+  const r = fuzzyMatchEmployees(people, '竹平', '総務部', 0.8);
+  assert.equal(r.match_type, 'family_name');
+  assert.equal(r.candidates[0].score, 80);     // 60 + 100 × 0.2
+  assert.equal(r.candidates[1].score, 66.67);  // 60 + 33.33 × 0.2
+  // nameWeight 0: 60 + 100 × 1 is capped at 100
+  assert.equal(fuzzyMatchEmployees(people, '竹平', '総務部', 0).candidates[0].score, 100);
 });
 
 test('fuzzy: exact full name wins over family name', () => {

@@ -39,7 +39,8 @@ function fuzzyMatchEmployees(
   }
   /* No exact full name: the OCR name may be the family name only. The family
      name is the part of the DB full name before the first space; names without
-     a space have none. score = 60 + department similarity × 0.3. */
+     a space have none. score = 60 + department similarity × (1 − nameWeight),
+     at most 100; with the default nameWeight 0.7 that is × 0.3. */
   const familyNameMatches = employees.filter((employee) => {
     const family = familyName(employee.name);
     return family !== '' && normalizeText(family) === normalizedReceiverName;
@@ -53,7 +54,7 @@ function fuzzyMatchEmployees(
             employee, normalizedReceiverName, normalizedDepartment, safeNameWeight
           );
           const score = Math.min(100, FAMILY_NAME_BASE_SCORE
-            + candidate.department_score * FAMILY_NAME_DEPARTMENT_WEIGHT);
+            + candidate.department_score * (1 - safeNameWeight));
           return { ...candidate, score: round2(score) };
         })
         .sort((a, b) => b.score - a.score)
@@ -69,7 +70,6 @@ function fuzzyMatchEmployees(
   };
 }
 const FAMILY_NAME_BASE_SCORE = 60;
-const FAMILY_NAME_DEPARTMENT_WEIGHT = 0.3;
 /* Part of the full name before the first space (half- or full-width);
    '' when the name has no space, e.g. "竹平 裕紀" -> "竹平", "竹平裕紀" -> "". */
 function familyName(fullName) {
